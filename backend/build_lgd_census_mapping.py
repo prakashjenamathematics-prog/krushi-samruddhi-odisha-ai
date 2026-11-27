@@ -3,15 +3,16 @@ import pandas as pd
 from sqlalchemy import text
 
 from database import engine
+from project_paths import BACKEND_DIR, DATASETS_DIR
 
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
-CENSUS_FILE = r"C:\MINI_PROJECT\DATASETS\PC11_TV_DIR.xlsx"
+CENSUS_FILE = DATASETS_DIR / "PC11_TV_DIR.xlsx"
 
-OUTPUT_DIR = r"C:\MINI_PROJECT\PROJECT\backend\census_mapping"
+OUTPUT_DIR = BACKEND_DIR / "census_mapping"
 
 OUTPUT_FILE = os.path.join(
     OUTPUT_DIR,

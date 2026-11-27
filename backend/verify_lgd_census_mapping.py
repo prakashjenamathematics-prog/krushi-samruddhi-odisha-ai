@@ -1,5 +1,6 @@
 import os
 import pandas as pd
+from project_paths import BACKEND_DIR
 
 
 # ============================================================
@@ -7,13 +8,15 @@ import pandas as pd
 # ============================================================
 
 MAPPING_FILE = (
-    r"C:\MINI_PROJECT\PROJECT\backend"
-    r"\census_mapping\lgd_census_village_mapping.csv"
+    BACKEND_DIR
+    / "census_mapping"
+    / "lgd_census_village_mapping.csv"
 )
 
 OUTPUT_FILE = (
-    r"C:\MINI_PROJECT\PROJECT\backend"
-    r"\census_mapping\lgd_census_verification.csv"
+    BACKEND_DIR
+    / "census_mapping"
+    / "lgd_census_verification.csv"
 )
 
 

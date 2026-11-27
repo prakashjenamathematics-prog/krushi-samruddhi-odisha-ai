@@ -2,7 +2,7 @@ from pathlib import Path
 import csv
 
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 REPORT_DIR = (
     BASE
@@ -25,8 +25,30 @@ rows = [
         "dataset": "PlantDoc",
         "crop": "Tomato",
         "class": "Tomato leaf bacterial spot",
-        "train_file": r"C:\MINI_PROJECT\DATASETS\01_EXTERNAL_DATA\01_PLANT_HEALTH\PlantDoc\EXTRACTED\PlantDoc-Dataset-master\train\Tomato leaf bacterial spot\bacterial-canker3x2400-2ia1kgd.jpg",
-        "test_file": r"C:\MINI_PROJECT\DATASETS\01_EXTERNAL_DATA\01_PLANT_HEALTH\PlantDoc\EXTRACTED\PlantDoc-Dataset-master\test\Tomato leaf bacterial spot\07.17.18-Common_Tomato_Diseases_Canker-258x300.jpg",
+        "train_file": str(
+            BASE
+            / "DATASETS"
+            / "01_EXTERNAL_DATA"
+            / "01_PLANT_HEALTH"
+            / "PlantDoc"
+            / "EXTRACTED"
+            / "PlantDoc-Dataset-master"
+            / "train"
+            / "Tomato leaf bacterial spot"
+            / "bacterial-canker3x2400-2ia1kgd.jpg"
+        ),
+        "test_file": str(
+            BASE
+            / "DATASETS"
+            / "01_EXTERNAL_DATA"
+            / "01_PLANT_HEALTH"
+            / "PlantDoc"
+            / "EXTRACTED"
+            / "PlantDoc-Dataset-master"
+            / "test"
+            / "Tomato leaf bacterial spot"
+            / "07.17.18-Common_Tomato_Diseases_Canker-258x300.jpg"
+        ),
         "hamming_distance": "3",
         "visual_result": "Same underlying image; resized/re-encoded representation.",
         "decision": "EXCLUDE_TEST_COPY",
@@ -37,8 +59,30 @@ rows = [
         "dataset": "PlantDoc",
         "crop": "Tomato",
         "class": "Tomato leaf late blight",
-        "train_file": r"C:\MINI_PROJECT\DATASETS\01_EXTERNAL_DATA\01_PLANT_HEALTH\PlantDoc\EXTRACTED\PlantDoc-Dataset-master\train\Tomato leaf late blight\late_blight1.jpg",
-        "test_file": r"C:\MINI_PROJECT\DATASETS\01_EXTERNAL_DATA\01_PLANT_HEALTH\PlantDoc\EXTRACTED\PlantDoc-Dataset-master\test\Tomato leaf late blight\18c.jpg",
+        "train_file": str(
+            BASE
+            / "DATASETS"
+            / "01_EXTERNAL_DATA"
+            / "01_PLANT_HEALTH"
+            / "PlantDoc"
+            / "EXTRACTED"
+            / "PlantDoc-Dataset-master"
+            / "train"
+            / "Tomato leaf late blight"
+            / "late_blight1.jpg"
+        ),
+        "test_file": str(
+            BASE
+            / "DATASETS"
+            / "01_EXTERNAL_DATA"
+            / "01_PLANT_HEALTH"
+            / "PlantDoc"
+            / "EXTRACTED"
+            / "PlantDoc-Dataset-master"
+            / "test"
+            / "Tomato leaf late blight"
+            / "18c.jpg"
+        ),
         "hamming_distance": "0",
         "visual_result": "Same underlying image; resized/re-encoded representation.",
         "decision": "EXCLUDE_TEST_COPY",

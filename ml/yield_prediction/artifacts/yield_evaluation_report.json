@@ -1,0 +1,152 @@
+{
+  "model_key": "xgboost_yield_v1",
+  "model_version": "1.0.0",
+  "dataset": {
+    "source_crop": "Directorate of Economics & Statistics (DES), Ministry of Agriculture, Govt. of India (Odisha APY 1997-2015)",
+    "source_weather": "Open-Meteo ERA5 Historical Reanalysis Archive (30 Odisha District Centroids, 1997-2015)",
+    "initial_odisha_rows": 13575,
+    "missing_production_dropped": 51,
+    "missing_area_dropped": 0,
+    "duplicates_removed": 0,
+    "outliers_removed": 7,
+    "final_audited_rows": 13517,
+    "districts_count": 30,
+    "crops_count": 39,
+    "seasons": [
+      "Autumn",
+      "Kharif",
+      "Rabi",
+      "Summer",
+      "Whole Year",
+      "Winter"
+    ],
+    "split_policy": "Strict Temporal Split (Train <= 2011, Validation 2012-2013, Test 2014-2015)",
+    "train_rows": 11321,
+    "val_rows": 1132,
+    "test_rows": 1064
+  },
+  "best_xgb_hyperparameters": {
+    "n_estimators": 400,
+    "max_depth": 5,
+    "learning_rate": 0.05,
+    "subsample": 0.9,
+    "colsample_bytree": 0.9,
+    "reg_lambda": 1.0
+  },
+  "model_comparison": {
+    "Mean_Baseline": {
+      "val": {
+        "mae": 5.8463,
+        "rmse": 14.56363,
+        "r2": -0.00508
+      },
+      "test": {
+        "mae": 5.6552,
+        "rmse": 13.48605,
+        "r2": -0.00479
+      }
+    },
+    "Ridge_Regression": {
+      "val": {
+        "mae": 1.12444,
+        "rmse": 3.98593,
+        "r2": 0.92471
+      },
+      "test": {
+        "mae": 0.96066,
+        "rmse": 2.85417,
+        "r2": 0.95499
+      }
+    },
+    "Random_Forest": {
+      "val": {
+        "mae": 1.10822,
+        "rmse": 4.12167,
+        "r2": 0.9195
+      },
+      "test": {
+        "mae": 0.8799,
+        "rmse": 2.90975,
+        "r2": 0.95322
+      }
+    },
+    "XGBoost": {
+      "val": {
+        "mae": 1.11963,
+        "rmse": 4.15578,
+        "r2": 0.91816
+      },
+      "test": {
+        "mae": 0.9387,
+        "rmse": 3.18936,
+        "r2": 0.9438
+      }
+    }
+  },
+  "top_feature_importances": [
+    {
+      "feature": "Crop_Sugarcane",
+      "importance": 0.91403
+    },
+    {
+      "feature": "hist_state_crop_yield",
+      "importance": 0.03284
+    },
+    {
+      "feature": "hist_district_crop_yield",
+      "importance": 0.00698
+    },
+    {
+      "feature": "District_Canonical_Cuttack",
+      "importance": 0.00249
+    },
+    {
+      "feature": "agro_climatic_zone_North Central Plateau",
+      "importance": 0.00208
+    },
+    {
+      "feature": "District_Canonical_Jharsuguda",
+      "importance": 0.00203
+    },
+    {
+      "feature": "agro_climatic_zone_Western Central Table Land",
+      "importance": 0.00177
+    },
+    {
+      "feature": "District_Canonical_Nabarangpur",
+      "importance": 0.00167
+    },
+    {
+      "feature": "District_Canonical_Ganjam",
+      "importance": 0.00157
+    },
+    {
+      "feature": "agro_climatic_zone_North Eastern Coastal Plain",
+      "importance": 0.00153
+    },
+    {
+      "feature": "District_Canonical_Rayagada",
+      "importance": 0.00152
+    },
+    {
+      "feature": "seasonal_min_temp_c",
+      "importance": 0.00139
+    },
+    {
+      "feature": "agro_climatic_zone_Western Undulating Zone",
+      "importance": 0.00132
+    },
+    {
+      "feature": "district_lon",
+      "importance": 0.00128
+    },
+    {
+      "feature": "district_lat",
+      "importance": 0.00127
+    }
+  ],
+  "inference_ms_per_sample": 0.0436,
+  "artifact_path": "ml\\yield_prediction\\artifacts\\xgboost_yield_bundle_v1.joblib",
+  "artifact_size_mb": 55.515,
+  "training_seconds": 57.9
+}

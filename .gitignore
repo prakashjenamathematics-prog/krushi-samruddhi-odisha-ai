@@ -117,3 +117,7 @@ backend/census_mapping/*.csv
 backend/gis_village_coordinates.csv
 backend/gis_village_matching_audit.csv
 backend/odia_mapping/*.csv
+
+# Local delivery archives & uploaded user files
+Krushi_Samruddhi_Odisha_AI_Final_Delivery.zip
+backend/uploads/

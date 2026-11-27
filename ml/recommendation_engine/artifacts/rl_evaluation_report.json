@@ -1,0 +1,141 @@
+{
+  "model_key": "rl_agro_policy_v1",
+  "validation_mode": "SIMULATION-BASED RL MODEL",
+  "selected_algorithm": "DQN",
+  "model_version": "1.0.0",
+  "timesteps_per_seed": 45000,
+  "training_seeds": [
+    42,
+    101
+  ],
+  "state_space_dim": 9,
+  "action_space_dim": 8,
+  "actions": {
+    "0": {
+      "code": "CONSERVE_RAINFED",
+      "water_mm": 0.0,
+      "npk_units": 0.0,
+      "mulch": false,
+      "en": "Conserve Water — Rely on Existing Moisture / Forecast Rain (No Irrigation, No NPK)",
+      "or": "ଜଳ ସଂରକ୍ଷଣ କରନ୍ତୁ — ବର୍ତ୍ତମାନର ମାଟି ଆର୍ଦ୍ରତା ଓ ସମ୍ଭାବ୍ୟ ବର୍ଷା ଉପରେ ନିର୍ଭର କରନ୍ତୁ (ଜଳସେଚନ କିମ୍ବା ସାର ନାହିଁ)"
+    },
+    "1": {
+      "code": "LIGHT_IRRIGATION_20MM",
+      "water_mm": 20.0,
+      "npk_units": 0.0,
+      "mulch": false,
+      "en": "Apply Light Lifesaving Irrigation (20 mm) Without Fertilizer",
+      "or": "ସାର ବିନା ହାଲୁକା ଜୀବନରକ୍ଷାକାରୀ ଜଳସେଚନ (20 ମି.ମି.) ପ୍ରୟୋଗ କରନ୍ତୁ"
+    },
+    "2": {
+      "code": "MODERATE_IRRIGATION_40MM",
+      "water_mm": 40.0,
+      "npk_units": 0.0,
+      "mulch": false,
+      "en": "Apply Regulated Moderate Irrigation (40 mm) Without Fertilizer",
+      "or": "ସାର ବିନା ନିୟନ୍ତ୍ରିତ ମଧ୍ୟମ ଜଳସେଚନ (40 ମି.ମି.) ପ୍ରୟୋଗ କରନ୍ତୁ"
+    },
+    "3": {
+      "code": "HEAVY_IRRIGATION_65MM",
+      "water_mm": 65.0,
+      "npk_units": 0.0,
+      "mulch": false,
+      "en": "Apply Full Irrigation (65 mm) for Critical Moisture Deficit",
+      "or": "ତୀବ୍ର ଜଳ ଅଭାବ ଦୂର ପାଇଁ ସମ୍ପୂର୍ଣ୍ଣ ଜଳସେଚନ (65 ମି.ମି.) କରନ୍ତୁ"
+    },
+    "4": {
+      "code": "SPLIT_NPK_TOPDRESS_ONLY",
+      "water_mm": 0.0,
+      "npk_units": 0.32,
+      "mulch": false,
+      "en": "Apply Split Top-Dress Nutrient Dose Only (Use Adequate Soil Moisture, Avoid Heavy Rain)",
+      "or": "କେବଳ ବିଭାଜିତ ସାର (Top-Dressing) ପ୍ରୟୋଗ କରନ୍ତୁ (ମାଟିରେ ପର୍ଯ୍ୟାପ୍ତ ଓଦା ଥିବା ସମୟରେ)"
+    },
+    "5": {
+      "code": "LIGHT_IRRIGATION_PLUS_NPK",
+      "water_mm": 20.0,
+      "npk_units": 0.3,
+      "mulch": false,
+      "en": "Apply Light Irrigation (20 mm) + Split Balanced Nutrient Dose",
+      "or": "ହାଲୁକା ଜଳସେଚନ (20 ମି.ମି.) ସହିତ ସନ୍ତୁଳିତ ବିଭାଜିତ ସାର ପ୍ରୟୋଗ କରନ୍ତୁ"
+    },
+    "6": {
+      "code": "MODERATE_IRRIGATION_PLUS_NPK",
+      "water_mm": 40.0,
+      "npk_units": 0.42,
+      "mulch": false,
+      "en": "Apply Moderate Irrigation (40 mm) + Stage-Critical Nutrient Application",
+      "or": "ମଧ୍ୟମ ଜଳସେଚନ (40 ମି.ମି.) ସହିତ ଫସଲ ଅବସ୍ଥା ଅନୁଯାୟୀ ସାର ପ୍ରୟୋଗ କରନ୍ତୁ"
+    },
+    "7": {
+      "code": "MULCH_AND_DRAINAGE_PROTECTION",
+      "water_mm": 0.0,
+      "npk_units": 0.0,
+      "mulch": true,
+      "en": "Open Field Drainage Channels & Apply Moisture-Conserving Mulch (No Extra Water/NPK)",
+      "or": "କ୍ଷେତରୁ ଅତିରିକ୍ତ ଜଳ ନିଷ୍କାସନ ନାଳ ଖୋଲନ୍ତୁ ଏବଂ ଆର୍ଦ୍ରତା ସଂରକ୍ଷଣ ପାଇଁ ମଲଚିଂ କରନ୍ତୁ"
+    }
+  },
+  "reward_weights": {
+    "crop_health_factor": 2.5,
+    "irrigation_mm_cost": -0.0045,
+    "npk_unit_cost": -0.32,
+    "leaching_penalty": -0.85,
+    "moisture_or_waterlogging_stress": -0.55,
+    "terminal_yield_bonus": 4.0
+  },
+  "policy_comparison": {
+    "Random_Policy": {
+      "mean_reward": 1.2535,
+      "std_reward_across_seeds": 0.648,
+      "mean_yield_index": 0.5678,
+      "mean_irrigation_mm": 178.94,
+      "mean_npk_units": 1.302,
+      "mean_leaching_events": 0.45,
+      "mean_water_efficiency": 0.3106
+    },
+    "Fixed_Calendar_Baseline": {
+      "mean_reward": 1.6455,
+      "std_reward_across_seeds": 0.556,
+      "mean_yield_index": 0.4939,
+      "mean_irrigation_mm": 185.0,
+      "mean_npk_units": 0.84,
+      "mean_leaching_events": 0.379,
+      "mean_water_efficiency": 0.2514
+    },
+    "PPO": {
+      "mean_reward": 9.3064,
+      "std_reward_across_seeds": 0.0121,
+      "mean_yield_index": 0.8823,
+      "mean_irrigation_mm": 171.88,
+      "mean_npk_units": 2.006,
+      "mean_leaching_events": 0.377,
+      "mean_water_efficiency": 0.5676,
+      "artifact": "ml\\recommendation_engine\\artifacts\\rl_ppo_odisha_v1.zip"
+    },
+    "DQN": {
+      "mean_reward": 9.4852,
+      "std_reward_across_seeds": 0.0147,
+      "mean_yield_index": 0.8887,
+      "mean_irrigation_mm": 169.92,
+      "mean_npk_units": 2.176,
+      "mean_leaching_events": 0.218,
+      "mean_water_efficiency": 0.5579,
+      "artifact": "ml\\recommendation_engine\\artifacts\\rl_dqn_odisha_v1.zip"
+    },
+    "A2C": {
+      "mean_reward": 6.612,
+      "std_reward_across_seeds": 1.78,
+      "mean_yield_index": 0.8161,
+      "mean_irrigation_mm": 154.0,
+      "mean_npk_units": 3.231,
+      "mean_leaching_events": 0.833,
+      "mean_water_efficiency": 0.5095,
+      "artifact": "ml\\recommendation_engine\\artifacts\\rl_a2c_odisha_v1.zip"
+    }
+  },
+  "champion_artifact": "ml\\recommendation_engine\\artifacts\\rl_champion_policy_v1.zip",
+  "artifact_size_mb": 0.106,
+  "inference_ms": 0.2167,
+  "training_seconds": 255.07
+}

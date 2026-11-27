@@ -3,7 +3,7 @@ import csv
 from collections import Counter, defaultdict
 
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 MAPPING_FILE = (
     BASE

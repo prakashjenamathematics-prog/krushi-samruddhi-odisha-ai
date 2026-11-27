@@ -1,0 +1,451 @@
+{
+  "num_classes": 50,
+  "classes": [
+    "Apple | Apple Rust",
+    "Apple | Apple Scab",
+    "Apple | Black Rot",
+    "Apple | Cedar Apple Rust",
+    "Apple | Healthy",
+    "Bell Pepper | Bacterial Spot",
+    "Bell Pepper | Healthy",
+    "Bell Pepper | Leaf Spot",
+    "Blueberry | Healthy",
+    "Cherry | Healthy",
+    "Cherry | Powdery Mildew",
+    "Corn | Cercospora Gray Leaf Spot",
+    "Corn | Common Rust",
+    "Corn | Gray Leaf Spot",
+    "Corn | Healthy",
+    "Corn | Leaf Blight",
+    "Corn | Northern Leaf Blight",
+    "Corn | Rust",
+    "Grape | Black Rot",
+    "Grape | Esca Black Measles",
+    "Grape | Healthy",
+    "Grape | Leaf Blight",
+    "Orange | Huanglongbing Citrus Greening",
+    "Peach | Bacterial Spot",
+    "Peach | Healthy",
+    "Potato | Early Blight",
+    "Potato | Healthy",
+    "Potato | Late Blight",
+    "Raspberry | Healthy",
+    "Rice | Blast",
+    "Rice | Brown Spot",
+    "Rice | Healthy",
+    "Rice | Leaf Smut",
+    "Rice | Rice Tungro",
+    "Rice | Sheath Blight",
+    "Soybean | Healthy",
+    "Squash | Powdery Mildew",
+    "Strawberry | Healthy",
+    "Strawberry | Leaf Scorch",
+    "Tomato | Bacterial Spot",
+    "Tomato | Early Blight",
+    "Tomato | Healthy",
+    "Tomato | Late Blight",
+    "Tomato | Leaf Mold",
+    "Tomato | Septoria Leaf Spot",
+    "Tomato | Target Spot",
+    "Tomato | Tomato Mosaic Virus",
+    "Tomato | Tomato Yellow Leaf Curl Virus",
+    "Tomato | Tomato Yellow Leaf Virus",
+    "Tomato | Two-Spotted Spider Mite"
+  ],
+  "class_to_idx": {
+    "Apple | Apple Rust": 0,
+    "Apple | Apple Scab": 1,
+    "Apple | Black Rot": 2,
+    "Apple | Cedar Apple Rust": 3,
+    "Apple | Healthy": 4,
+    "Bell Pepper | Bacterial Spot": 5,
+    "Bell Pepper | Healthy": 6,
+    "Bell Pepper | Leaf Spot": 7,
+    "Blueberry | Healthy": 8,
+    "Cherry | Healthy": 9,
+    "Cherry | Powdery Mildew": 10,
+    "Corn | Cercospora Gray Leaf Spot": 11,
+    "Corn | Common Rust": 12,
+    "Corn | Gray Leaf Spot": 13,
+    "Corn | Healthy": 14,
+    "Corn | Leaf Blight": 15,
+    "Corn | Northern Leaf Blight": 16,
+    "Corn | Rust": 17,
+    "Grape | Black Rot": 18,
+    "Grape | Esca Black Measles": 19,
+    "Grape | Healthy": 20,
+    "Grape | Leaf Blight": 21,
+    "Orange | Huanglongbing Citrus Greening": 22,
+    "Peach | Bacterial Spot": 23,
+    "Peach | Healthy": 24,
+    "Potato | Early Blight": 25,
+    "Potato | Healthy": 26,
+    "Potato | Late Blight": 27,
+    "Raspberry | Healthy": 28,
+    "Rice | Blast": 29,
+    "Rice | Brown Spot": 30,
+    "Rice | Healthy": 31,
+    "Rice | Leaf Smut": 32,
+    "Rice | Rice Tungro": 33,
+    "Rice | Sheath Blight": 34,
+    "Soybean | Healthy": 35,
+    "Squash | Powdery Mildew": 36,
+    "Strawberry | Healthy": 37,
+    "Strawberry | Leaf Scorch": 38,
+    "Tomato | Bacterial Spot": 39,
+    "Tomato | Early Blight": 40,
+    "Tomato | Healthy": 41,
+    "Tomato | Late Blight": 42,
+    "Tomato | Leaf Mold": 43,
+    "Tomato | Septoria Leaf Spot": 44,
+    "Tomato | Target Spot": 45,
+    "Tomato | Tomato Mosaic Virus": 46,
+    "Tomato | Tomato Yellow Leaf Curl Virus": 47,
+    "Tomato | Tomato Yellow Leaf Virus": 48,
+    "Tomato | Two-Spotted Spider Mite": 49
+  },
+  "idx_to_class": {
+    "0": "Apple | Apple Rust",
+    "1": "Apple | Apple Scab",
+    "2": "Apple | Black Rot",
+    "3": "Apple | Cedar Apple Rust",
+    "4": "Apple | Healthy",
+    "5": "Bell Pepper | Bacterial Spot",
+    "6": "Bell Pepper | Healthy",
+    "7": "Bell Pepper | Leaf Spot",
+    "8": "Blueberry | Healthy",
+    "9": "Cherry | Healthy",
+    "10": "Cherry | Powdery Mildew",
+    "11": "Corn | Cercospora Gray Leaf Spot",
+    "12": "Corn | Common Rust",
+    "13": "Corn | Gray Leaf Spot",
+    "14": "Corn | Healthy",
+    "15": "Corn | Leaf Blight",
+    "16": "Corn | Northern Leaf Blight",
+    "17": "Corn | Rust",
+    "18": "Grape | Black Rot",
+    "19": "Grape | Esca Black Measles",
+    "20": "Grape | Healthy",
+    "21": "Grape | Leaf Blight",
+    "22": "Orange | Huanglongbing Citrus Greening",
+    "23": "Peach | Bacterial Spot",
+    "24": "Peach | Healthy",
+    "25": "Potato | Early Blight",
+    "26": "Potato | Healthy",
+    "27": "Potato | Late Blight",
+    "28": "Raspberry | Healthy",
+    "29": "Rice | Blast",
+    "30": "Rice | Brown Spot",
+    "31": "Rice | Healthy",
+    "32": "Rice | Leaf Smut",
+    "33": "Rice | Rice Tungro",
+    "34": "Rice | Sheath Blight",
+    "35": "Soybean | Healthy",
+    "36": "Squash | Powdery Mildew",
+    "37": "Strawberry | Healthy",
+    "38": "Strawberry | Leaf Scorch",
+    "39": "Tomato | Bacterial Spot",
+    "40": "Tomato | Early Blight",
+    "41": "Tomato | Healthy",
+    "42": "Tomato | Late Blight",
+    "43": "Tomato | Leaf Mold",
+    "44": "Tomato | Septoria Leaf Spot",
+    "45": "Tomato | Target Spot",
+    "46": "Tomato | Tomato Mosaic Virus",
+    "47": "Tomato | Tomato Yellow Leaf Curl Virus",
+    "48": "Tomato | Tomato Yellow Leaf Virus",
+    "49": "Tomato | Two-Spotted Spider Mite"
+  },
+  "crops_to_classes": {
+    "Apple": [
+      {
+        "class_index": 0,
+        "canonical_label": "Apple | Apple Rust",
+        "disease": "Apple Rust"
+      },
+      {
+        "class_index": 1,
+        "canonical_label": "Apple | Apple Scab",
+        "disease": "Apple Scab"
+      },
+      {
+        "class_index": 2,
+        "canonical_label": "Apple | Black Rot",
+        "disease": "Black Rot"
+      },
+      {
+        "class_index": 3,
+        "canonical_label": "Apple | Cedar Apple Rust",
+        "disease": "Cedar Apple Rust"
+      },
+      {
+        "class_index": 4,
+        "canonical_label": "Apple | Healthy",
+        "disease": "Healthy"
+      }
+    ],
+    "Bell Pepper": [
+      {
+        "class_index": 5,
+        "canonical_label": "Bell Pepper | Bacterial Spot",
+        "disease": "Bacterial Spot"
+      },
+      {
+        "class_index": 6,
+        "canonical_label": "Bell Pepper | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 7,
+        "canonical_label": "Bell Pepper | Leaf Spot",
+        "disease": "Leaf Spot"
+      }
+    ],
+    "Blueberry": [
+      {
+        "class_index": 8,
+        "canonical_label": "Blueberry | Healthy",
+        "disease": "Healthy"
+      }
+    ],
+    "Cherry": [
+      {
+        "class_index": 9,
+        "canonical_label": "Cherry | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 10,
+        "canonical_label": "Cherry | Powdery Mildew",
+        "disease": "Powdery Mildew"
+      }
+    ],
+    "Corn": [
+      {
+        "class_index": 11,
+        "canonical_label": "Corn | Cercospora Gray Leaf Spot",
+        "disease": "Cercospora Gray Leaf Spot"
+      },
+      {
+        "class_index": 12,
+        "canonical_label": "Corn | Common Rust",
+        "disease": "Common Rust"
+      },
+      {
+        "class_index": 13,
+        "canonical_label": "Corn | Gray Leaf Spot",
+        "disease": "Gray Leaf Spot"
+      },
+      {
+        "class_index": 14,
+        "canonical_label": "Corn | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 15,
+        "canonical_label": "Corn | Leaf Blight",
+        "disease": "Leaf Blight"
+      },
+      {
+        "class_index": 16,
+        "canonical_label": "Corn | Northern Leaf Blight",
+        "disease": "Northern Leaf Blight"
+      },
+      {
+        "class_index": 17,
+        "canonical_label": "Corn | Rust",
+        "disease": "Rust"
+      }
+    ],
+    "Grape": [
+      {
+        "class_index": 18,
+        "canonical_label": "Grape | Black Rot",
+        "disease": "Black Rot"
+      },
+      {
+        "class_index": 19,
+        "canonical_label": "Grape | Esca Black Measles",
+        "disease": "Esca Black Measles"
+      },
+      {
+        "class_index": 20,
+        "canonical_label": "Grape | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 21,
+        "canonical_label": "Grape | Leaf Blight",
+        "disease": "Leaf Blight"
+      }
+    ],
+    "Orange": [
+      {
+        "class_index": 22,
+        "canonical_label": "Orange | Huanglongbing Citrus Greening",
+        "disease": "Huanglongbing Citrus Greening"
+      }
+    ],
+    "Peach": [
+      {
+        "class_index": 23,
+        "canonical_label": "Peach | Bacterial Spot",
+        "disease": "Bacterial Spot"
+      },
+      {
+        "class_index": 24,
+        "canonical_label": "Peach | Healthy",
+        "disease": "Healthy"
+      }
+    ],
+    "Potato": [
+      {
+        "class_index": 25,
+        "canonical_label": "Potato | Early Blight",
+        "disease": "Early Blight"
+      },
+      {
+        "class_index": 26,
+        "canonical_label": "Potato | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 27,
+        "canonical_label": "Potato | Late Blight",
+        "disease": "Late Blight"
+      }
+    ],
+    "Raspberry": [
+      {
+        "class_index": 28,
+        "canonical_label": "Raspberry | Healthy",
+        "disease": "Healthy"
+      }
+    ],
+    "Rice": [
+      {
+        "class_index": 29,
+        "canonical_label": "Rice | Blast",
+        "disease": "Blast"
+      },
+      {
+        "class_index": 30,
+        "canonical_label": "Rice | Brown Spot",
+        "disease": "Brown Spot"
+      },
+      {
+        "class_index": 31,
+        "canonical_label": "Rice | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 32,
+        "canonical_label": "Rice | Leaf Smut",
+        "disease": "Leaf Smut"
+      },
+      {
+        "class_index": 33,
+        "canonical_label": "Rice | Rice Tungro",
+        "disease": "Rice Tungro"
+      },
+      {
+        "class_index": 34,
+        "canonical_label": "Rice | Sheath Blight",
+        "disease": "Sheath Blight"
+      }
+    ],
+    "Soybean": [
+      {
+        "class_index": 35,
+        "canonical_label": "Soybean | Healthy",
+        "disease": "Healthy"
+      }
+    ],
+    "Squash": [
+      {
+        "class_index": 36,
+        "canonical_label": "Squash | Powdery Mildew",
+        "disease": "Powdery Mildew"
+      }
+    ],
+    "Strawberry": [
+      {
+        "class_index": 37,
+        "canonical_label": "Strawberry | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 38,
+        "canonical_label": "Strawberry | Leaf Scorch",
+        "disease": "Leaf Scorch"
+      }
+    ],
+    "Tomato": [
+      {
+        "class_index": 39,
+        "canonical_label": "Tomato | Bacterial Spot",
+        "disease": "Bacterial Spot"
+      },
+      {
+        "class_index": 40,
+        "canonical_label": "Tomato | Early Blight",
+        "disease": "Early Blight"
+      },
+      {
+        "class_index": 41,
+        "canonical_label": "Tomato | Healthy",
+        "disease": "Healthy"
+      },
+      {
+        "class_index": 42,
+        "canonical_label": "Tomato | Late Blight",
+        "disease": "Late Blight"
+      },
+      {
+        "class_index": 43,
+        "canonical_label": "Tomato | Leaf Mold",
+        "disease": "Leaf Mold"
+      },
+      {
+        "class_index": 44,
+        "canonical_label": "Tomato | Septoria Leaf Spot",
+        "disease": "Septoria Leaf Spot"
+      },
+      {
+        "class_index": 45,
+        "canonical_label": "Tomato | Target Spot",
+        "disease": "Target Spot"
+      },
+      {
+        "class_index": 46,
+        "canonical_label": "Tomato | Tomato Mosaic Virus",
+        "disease": "Tomato Mosaic Virus"
+      },
+      {
+        "class_index": 47,
+        "canonical_label": "Tomato | Tomato Yellow Leaf Curl Virus",
+        "disease": "Tomato Yellow Leaf Curl Virus"
+      },
+      {
+        "class_index": 48,
+        "canonical_label": "Tomato | Tomato Yellow Leaf Virus",
+        "disease": "Tomato Yellow Leaf Virus"
+      },
+      {
+        "class_index": 49,
+        "canonical_label": "Tomato | Two-Spotted Spider Mite",
+        "disease": "Two-Spotted Spider Mite"
+      }
+    ]
+  },
+  "sampling_policy": {
+    "source_manifest": "DATASETS/08_METADATA/plant_health_split_manifest_v1.csv",
+    "max_train_per_class": 36,
+    "max_val_per_class": 10,
+    "max_test_per_class": 10,
+    "train_total": 1800,
+    "val_total": 500,
+    "test_total": 497,
+    "seed": 42
+  }
+}

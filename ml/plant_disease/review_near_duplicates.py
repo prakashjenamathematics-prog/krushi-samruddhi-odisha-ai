@@ -8,7 +8,7 @@ from collections import Counter
 # NEAR-DUPLICATE REVIEW v1
 # ============================================================
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 CANDIDATE_FILE = (
     BASE / "DATASETS" / "09_REPORTS" /

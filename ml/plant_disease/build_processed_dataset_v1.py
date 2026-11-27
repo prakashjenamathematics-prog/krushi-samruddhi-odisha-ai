@@ -10,7 +10,7 @@ from collections import Counter
 # PROCESSED PLANT HEALTH DATASET BUILDER v1
 # ============================================================
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 AUDITED_DIR = (
     BASE

@@ -3,6 +3,7 @@ import pandas as pd
 from sqlalchemy import text
 
 from database import engine
+from project_paths import BACKEND_DIR
 
 
 # ============================================================
@@ -10,8 +11,9 @@ from database import engine
 # ============================================================
 
 MAPPING_FILE = (
-    r"C:\MINI_PROJECT\PROJECT\backend"
-    r"\census_mapping\lgd_census_village_mapping.csv"
+    BACKEND_DIR
+    / "census_mapping"
+    / "lgd_census_village_mapping.csv"
 )
 
 

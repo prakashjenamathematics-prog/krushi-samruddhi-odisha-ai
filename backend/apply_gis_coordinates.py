@@ -4,11 +4,10 @@ from pathlib import Path
 from sqlalchemy import text
 
 from database import engine
+from project_paths import BACKEND_DIR
 
 
-CSV_FILE = Path(
-    r"C:\MINI_PROJECT\PROJECT\backend\gis_village_coordinates.csv"
-)
+CSV_FILE = BACKEND_DIR / "gis_village_coordinates.csv"
 
 
 print("=" * 70)

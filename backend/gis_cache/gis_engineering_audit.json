@@ -1,0 +1,12 @@
+{
+  "shapefile_path": "C:\\Users\\praka\\OneDrive - presidencyuniversity.in\\MINI_PROJECT\\DATASETS\\GIS\\ODISHA\\ODISHA.shp",
+  "source_crs": "LCC_WGS84 (+proj=lcc +lat_1=12.472944 +lat_2=35.172806 +lat_0=24 +lon_0=80)",
+  "target_crs": "EPSG:4326 (WGS84)",
+  "total_shapefile_features": 53025,
+  "indexed_unique_lgd_codes": 50578,
+  "features_without_lgd": 46,
+  "empty_geometries": 0,
+  "repaired_invalid_geometries": 20,
+  "dissolved_districts": 30,
+  "processing_seconds": 42.87
+}

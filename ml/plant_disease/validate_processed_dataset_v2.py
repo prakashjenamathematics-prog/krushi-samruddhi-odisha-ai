@@ -2,7 +2,7 @@ from pathlib import Path
 import csv
 from collections import Counter
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 AUDIT_MANIFEST = (
     BASE / "DATASETS" / "03_AUDITED"

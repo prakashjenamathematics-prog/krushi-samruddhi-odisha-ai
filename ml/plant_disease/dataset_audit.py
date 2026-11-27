@@ -13,7 +13,7 @@ import sys
 # DATASET AUDIT v1
 # ============================================================
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 PLANT_HEALTH = (
     BASE

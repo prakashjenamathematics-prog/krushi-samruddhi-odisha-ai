@@ -1,7 +1,7 @@
 from pathlib import Path
 import csv
 
-BASE = Path(r"C:\MINI_PROJECT")
+BASE = Path(__file__).resolve().parents[3]
 
 METADATA_DIR = BASE / "DATASETS" / "08_METADATA"
 REPORT_DIR = BASE / "DATASETS" / "09_REPORTS"

@@ -7,19 +7,16 @@ from pyproj import CRS, Transformer
 from sqlalchemy import text
 
 from database import engine
+from project_paths import BACKEND_DIR, DATASETS_DIR
 
 
 # ============================================================
 # PATHS
 # ============================================================
 
-GIS_FILE = Path(
-    r"C:\MINI_PROJECT\DATASETS\GIS\ODISHA\ODISHA.shp"
-)
+GIS_FILE = DATASETS_DIR / "GIS" / "ODISHA" / "ODISHA.shp"
 
-OUTPUT_FILE = Path(
-    r"C:\MINI_PROJECT\PROJECT\backend\gis_village_coordinates.csv"
-)
+OUTPUT_FILE = BACKEND_DIR / "gis_village_coordinates.csv"
 
 
 # ============================================================

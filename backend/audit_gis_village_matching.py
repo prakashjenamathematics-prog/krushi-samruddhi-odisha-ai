@@ -6,15 +6,12 @@ import shapefile
 from sqlalchemy import create_engine, text
 
 from config import Config
+from project_paths import BACKEND_DIR, DATASETS_DIR
 
 
-GIS_FILE = Path(
-    r"C:\MINI_PROJECT\DATASETS\GIS\ODISHA\ODISHA.shp"
-)
+GIS_FILE = DATASETS_DIR / "GIS" / "ODISHA" / "ODISHA.shp"
 
-OUTPUT_FILE = Path(
-    r"C:\MINI_PROJECT\PROJECT\backend\gis_village_matching_audit.csv"
-)
+OUTPUT_FILE = BACKEND_DIR / "gis_village_matching_audit.csv"
 
 
 def normalize_code(value):
