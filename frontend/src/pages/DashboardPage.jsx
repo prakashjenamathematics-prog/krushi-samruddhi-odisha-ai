@@ -69,7 +69,7 @@ export default function DashboardPage() {
         setOpenInqCount(inqResp.data.summary?.open_count || 0);
       }
     } catch {
-      setError("Unable to load dashboard statistics from MySQL.");
+      setError("Unable to load dashboard statistics from MongoDB Atlas.");
     } finally {
       setLoading(false);
     }

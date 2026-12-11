@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request
-from sqlalchemy import text
+from pymongo import ASCENDING, DESCENDING
 
-from database import engine
+from database import clean_doc, db
 from services.weather_service import (
     fetch_coordinate_live_telemetry,
     fetch_odisha_live_districts_grid,
@@ -16,37 +16,27 @@ def _resolve_village_from_args() -> int | None:
     if vid:
         return vid
     did = request.args.get("district_id", type=int)
-    with engine.connect() as conn:
-        if did:
-            row = conn.execute(
-                text("""
-                    SELECT v.village_id FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    WHERE b.district_id = :did AND v.latitude IS NOT NULL
-                    ORDER BY v.village_id LIMIT 1
-                """),
-                {"did": did},
-            ).mappings().first()
-            if row:
-                return int(row["village_id"])
-        # Default to Khordha / Bhubaneswar region village if available, else first georeferenced village
-        row = conn.execute(
-            text("""
-                SELECT v.village_id FROM villages v
-                JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                JOIN blocks b ON gp.block_id = b.block_id
-                JOIN districts d ON b.district_id = d.district_id
-                WHERE d.district_name_en = 'Khordha' AND v.latitude IS NOT NULL
-                ORDER BY v.village_id LIMIT 1
-            """)
-        ).mappings().first()
+    if did:
+        row = db["villages"].find_one(
+            {"district_id": did, "latitude": {"$ne": None}},
+            {"village_id": 1},
+            sort=[("village_id", ASCENDING)],
+        )
         if row:
             return int(row["village_id"])
-        row = conn.execute(
-            text("SELECT village_id FROM villages WHERE latitude IS NOT NULL ORDER BY village_id LIMIT 1")
-        ).mappings().first()
-        return int(row["village_id"]) if row else None
+    row = db["villages"].find_one(
+        {"district_name_en": "Khordha", "latitude": {"$ne": None}},
+        {"village_id": 1},
+        sort=[("village_id", ASCENDING)],
+    )
+    if row:
+        return int(row["village_id"])
+    row = db["villages"].find_one(
+        {"latitude": {"$ne": None}},
+        {"village_id": 1},
+        sort=[("village_id", ASCENDING)],
+    )
+    return int(row["village_id"]) if row else None
 
 
 @weather_bp.route("", methods=["GET"])
@@ -63,11 +53,6 @@ def get_weather_current():
 
 @weather_bp.route("/live", methods=["GET"])
 def get_weather_live_realtime():
-    """
-    Real-time environmental telemetry endpoint:
-      - Supports ?lat=<float>&lon=<float> (browser GPS)
-      - Or ?village_id=<int> / ?district_id=<int>
-    """
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
     if lat is not None and lon is not None:
@@ -132,33 +117,29 @@ def get_weather_historical():
             did = did or bundle["village"]["district_id"]
 
     seasonal_history = []
-    with engine.connect() as conn:
-        if did:
-            rows = conn.execute(
-                text("""
-                    SELECT crop_year, crop_season,
-                           ROUND(AVG(seasonal_rainfall_mm), 2) AS seasonal_rainfall_mm,
-                           ROUND(AVG(seasonal_mean_temp_c), 2) AS seasonal_mean_temp_c,
-                           MAX(data_source) AS source
-                    FROM agricultural_records
-                    WHERE district_id = :did AND seasonal_rainfall_mm IS NOT NULL
-                    GROUP BY crop_year, crop_season
-                    ORDER BY crop_year DESC, crop_season
-                    LIMIT 40
-                """),
-                {"did": did},
-            ).mappings().all()
-            seasonal_history = [
-                {
-                    "crop_year": int(r["crop_year"]),
-                    "crop_season": r["crop_season"],
-                    "seasonal_rainfall_mm": float(r["seasonal_rainfall_mm"] or 0),
-                    "seasonal_mean_temp_c": float(r["seasonal_mean_temp_c"] or 0),
-                    "source": r["source"],
-                    "data_type": "HISTORICAL",
+    if did:
+        pipeline = [
+            {"$match": {"district_id": int(did), "seasonal_rainfall_mm": {"$ne": None}}},
+            {
+                "$group": {
+                    "_id": {"crop_year": "$crop_year", "crop_season": "$crop_season"},
+                    "seasonal_rainfall_mm": {"$avg": "$seasonal_rainfall_mm"},
+                    "seasonal_mean_temp_c": {"$avg": "$seasonal_mean_temp_c"},
+                    "source": {"$max": "$data_source"},
                 }
-                for r in rows
-            ]
+            },
+            {"$sort": {"_id.crop_year": -1, "_id.crop_season": 1}},
+            {"$limit": 40},
+        ]
+        for r in db["agricultural_records"].aggregate(pipeline):
+            seasonal_history.append({
+                "crop_year": int(r["_id"]["crop_year"]),
+                "crop_season": r["_id"]["crop_season"],
+                "seasonal_rainfall_mm": round(float(r["seasonal_rainfall_mm"] or 0), 2),
+                "seasonal_mean_temp_c": round(float(r["seasonal_mean_temp_c"] or 0), 2),
+                "source": r["source"],
+                "data_type": "HISTORICAL",
+            })
 
     return jsonify({
         "status": "success",
@@ -171,17 +152,11 @@ def get_weather_historical():
 @weather_bp.route("/district/<int:district_id>", methods=["GET"])
 def get_weather_for_district(district_id: int):
     force = request.args.get("refresh", "0") == "1"
-    with engine.connect() as conn:
-        v = conn.execute(
-            text("""
-                SELECT v.village_id FROM villages v
-                JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                JOIN blocks b ON gp.block_id = b.block_id
-                WHERE b.district_id = :did AND v.latitude IS NOT NULL
-                ORDER BY v.village_id LIMIT 1
-            """),
-            {"did": district_id},
-        ).mappings().first()
+    v = db["villages"].find_one(
+        {"district_id": district_id, "latitude": {"$ne": None}},
+        {"village_id": 1},
+        sort=[("village_id", ASCENDING)],
+    )
     if not v:
         return jsonify({"status": "not_found", "message": "District has no geo-referenced village."}), 404
     bundle = fetch_village_weather_bundle(int(v["village_id"]), force_refresh=force)
@@ -191,54 +166,56 @@ def get_weather_for_district(district_id: int):
 @weather_bp.route("/summary", methods=["GET"])
 @weather_bp.route("/trends", methods=["GET"])
 def get_weather_summary():
-    with engine.connect() as conn:
-        obs_rows = conn.execute(
-            text("""
-                SELECT w.weather_id, w.village_id, v.village_name_en, v.village_name_or,
-                       d.district_name_en, d.district_name_or,
-                       w.recorded_date, w.observed_at, w.temperature, w.temp_min, w.temp_max,
-                       w.rainfall, w.humidity, w.wind_speed, w.weather_condition, w.source, w.data_type
-                FROM weather_data w
-                JOIN villages v ON w.village_id = v.village_id
-                JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                JOIN blocks b ON gp.block_id = b.block_id
-                JOIN districts d ON b.district_id = d.district_id
-                ORDER BY w.observed_at DESC
-                LIMIT 25
-            """)
-        ).mappings().all()
+    obs_rows = list(
+        db["weather_data"]
+        .find(
+            {},
+            {
+                "_id": 0, "weather_id": 1, "village_id": 1, "village_name_en": 1, "village_name_or": 1,
+                "district_name_en": 1, "district_name_or": 1, "recorded_date": 1, "observed_at": 1,
+                "temperature": 1, "temp_min": 1, "temp_max": 1, "rainfall": 1, "humidity": 1,
+                "wind_speed": 1, "weather_condition": 1, "source": 1, "data_type": 1,
+            },
+        )
+        .sort("observed_at", DESCENDING)
+        .limit(25)
+    )
 
-        annual_trends = conn.execute(
-            text("""
-                SELECT crop_year,
-                       ROUND(AVG(CASE WHEN crop_season = 'Kharif' THEN seasonal_rainfall_mm END), 1) AS kharif_rain_mm,
-                       ROUND(AVG(CASE WHEN crop_season = 'Rabi' THEN seasonal_rainfall_mm END), 1) AS rabi_rain_mm,
-                       ROUND(AVG(seasonal_mean_temp_c), 2) AS mean_temp_c
-                FROM agricultural_records
-                WHERE seasonal_rainfall_mm IS NOT NULL
-                GROUP BY crop_year
-                ORDER BY crop_year ASC
-            """)
-        ).mappings().all()
+    annual_pipeline = [
+        {"$match": {"seasonal_rainfall_mm": {"$ne": None}}},
+        {
+            "$group": {
+                "_id": "$crop_year",
+                "kharif_rain_mm": {
+                    "$avg": {"$cond": [{"$eq": ["$crop_season", "Kharif"]}, "$seasonal_rainfall_mm", None]}
+                },
+                "rabi_rain_mm": {
+                    "$avg": {"$cond": [{"$eq": ["$crop_season", "Rabi"]}, "$seasonal_rainfall_mm", None]}
+                },
+                "mean_temp_c": {"$avg": "$seasonal_mean_temp_c"},
+            }
+        },
+        {"$sort": {"_id": 1}},
+    ]
+    annual_trends = list(db["agricultural_records"].aggregate(annual_pipeline))
 
     obs_list = []
     for r in obs_rows:
-        item = dict(r)
+        item = clean_doc(r, iso_dates=True)
         for k, v in list(item.items()):
-            if hasattr(v, "isoformat"):
-                item[k] = v.isoformat()
-            elif hasattr(v, "__float__") and k not in ("weather_id", "village_id"):
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and k not in ("weather_id", "village_id"):
                 item[k] = float(v)
         obs_list.append(item)
 
-    trends_list = []
-    for t in annual_trends:
-        trends_list.append({
-            "year": int(t["crop_year"]),
-            "kharif_rain_mm": float(t["kharif_rain_mm"] or 0),
-            "rabi_rain_mm": float(t["rabi_rain_mm"] or 0),
-            "mean_temp_c": float(t["mean_temp_c"] or 0),
-        })
+    trends_list = [
+        {
+            "year": int(t["_id"]),
+            "kharif_rain_mm": round(float(t["kharif_rain_mm"] or 0), 1),
+            "rabi_rain_mm": round(float(t["rabi_rain_mm"] or 0), 1),
+            "mean_temp_c": round(float(t["mean_temp_c"] or 0), 2),
+        }
+        for t in annual_trends
+    ]
 
     return jsonify({
         "status": "success",

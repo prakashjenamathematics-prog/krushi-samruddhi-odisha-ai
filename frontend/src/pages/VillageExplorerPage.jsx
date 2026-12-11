@@ -47,7 +47,7 @@ export default function VillageExplorerPage() {
           setDetail(resp.data.data);
         }
       } catch {
-        setError("Unable to load village profile from MySQL.");
+        setError("Unable to load village profile from MongoDB Atlas.");
       } finally {
         setLoadingDetail(false);
       }

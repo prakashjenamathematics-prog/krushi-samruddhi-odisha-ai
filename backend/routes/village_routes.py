@@ -1,19 +1,21 @@
-from flask import Blueprint, jsonify, request
-from sqlalchemy import text
+import datetime as dt
 
-from database import engine
+from flask import Blueprint, jsonify, request
+from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import DuplicateKeyError
+
+from database import clean_doc, db, get_next_sequence, regex_contains
 from services.security import log_activity, roles_required
 
 village_bp = Blueprint("village_bp", __name__, url_prefix="/api")
 
 
-def _serialize_village(row_mapping) -> dict:
-    d = dict(row_mapping)
+def _serialize_village(doc: dict) -> dict:
+    d = clean_doc(doc, iso_dates=True)
+    d.pop("location", None)
     for k in ("latitude", "longitude", "area_sq_km"):
         if d.get(k) is not None:
             d[k] = float(d[k])
-    if hasattr(d.get("created_at"), "isoformat"):
-        d["created_at"] = d["created_at"].isoformat()
     return d
 
 
@@ -28,61 +30,34 @@ def search_villages():
         per_page = min(5000, max(10, request.args.get("per_page", default=50, type=int)))
         offset = (page - 1) * per_page
 
-        where = " WHERE 1=1 "
-        params = {}
+        filt: dict = {}
         if district_id:
-            where += " AND d.district_id = :did"
-            params["did"] = district_id
+            filt["district_id"] = district_id
         if block_id:
-            where += " AND b.block_id = :bid"
-            params["bid"] = block_id
+            filt["block_id"] = block_id
         if gp_id:
-            where += " AND v.gp_id = :gid"
-            params["gid"] = gp_id
+            filt["gp_id"] = gp_id
         if q_str:
-            where += """ AND (
-                v.village_name_en LIKE :q
-                OR v.village_name_or LIKE :q
-                OR v.lgd_code LIKE :q
-                OR v.census_code LIKE :q
-            )"""
-            params["q"] = f"%{q_str}%"
+            rx = regex_contains(q_str)
+            filt["$or"] = [
+                {"village_name_en": rx},
+                {"village_name_or": rx},
+                {"lgd_code": rx},
+                {"census_code": rx},
+            ]
 
-        with engine.connect() as conn:
-            total = conn.execute(
-                text(f"""
-                    SELECT COUNT(*)
-                    FROM villages v
-                    INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    INNER JOIN districts d ON b.district_id = d.district_id
-                    {where}
-                """),
-                params,
-            ).scalar()
-
-            rows = conn.execute(
-                text(f"""
-                    SELECT v.village_id, v.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or,
-                           v.village_name_en, v.village_name_or,
-                           v.lgd_code, v.census_code, v.gis_category,
-                           v.latitude, v.longitude, v.created_at
-                    FROM villages v
-                    INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    INNER JOIN districts d ON b.district_id = d.district_id
-                    {where}
-                    ORDER BY v.village_name_en
-                    LIMIT :lim OFFSET :off
-                """),
-                {**params, "lim": per_page, "off": offset},
-            ).mappings().all()
+        total = db["villages"].count_documents(filt)
+        rows = list(
+            db["villages"]
+            .find(filt, {"_id": 0, "location": 0})
+            .sort("village_name_en", ASCENDING)
+            .skip(offset)
+            .limit(per_page)
+        )
 
         return jsonify({
             "status": "success",
-            "total": int(total or 0),
+            "total": int(total),
             "page": page,
             "per_page": per_page,
             "count": len(rows),
@@ -95,84 +70,60 @@ def search_villages():
 @village_bp.route("/villages/<int:village_id>", methods=["GET"])
 def get_village_details(village_id: int):
     try:
-        with engine.connect() as conn:
-            row = conn.execute(
-                text("""
-                    SELECT v.village_id, v.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or,
-                           v.village_name_en, v.village_name_or,
-                           v.lgd_code, v.census_code, v.gis_category,
-                           v.latitude, v.longitude, v.area_sq_km, v.population, v.created_at
-                    FROM villages v
-                    INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    INNER JOIN districts d ON b.district_id = d.district_id
-                    WHERE v.village_id = :vid
-                """),
-                {"vid": village_id},
-            ).mappings().first()
+        row = db["villages"].find_one({"village_id": village_id}, {"_id": 0, "location": 0})
+        if not row:
+            return jsonify({"status": "not_found", "message": "Village not found."}), 404
 
-            if not row:
-                return jsonify({"status": "not_found", "message": "Village not found."}), 404
+        v_data = _serialize_village(row)
 
-            v_data = _serialize_village(row)
+        w_row = db["weather_data"].find_one(
+            {"village_id": village_id},
+            {
+                "_id": 0, "recorded_date": 1, "observed_at": 1, "temperature": 1,
+                "temp_min": 1, "temp_max": 1, "rainfall": 1, "humidity": 1,
+                "wind_speed": 1, "weather_condition": 1, "source": 1, "data_type": 1,
+            },
+            sort=[("observed_at", DESCENDING)],
+        )
 
-            # Attach latest cached weather if present
-            w_row = conn.execute(
-                text("""
-                    SELECT recorded_date, observed_at, temperature, temp_min, temp_max,
-                           rainfall, humidity, wind_speed, weather_condition, source, data_type
-                    FROM weather_data
-                    WHERE village_id = :vid
-                    ORDER BY observed_at DESC LIMIT 1
-                """),
-                {"vid": village_id},
-            ).mappings().first()
+        alerts = list(
+            db["risk_alerts"]
+            .find(
+                {"village_id": village_id, "status": "ACTIVE"},
+                {
+                    "_id": 0, "alert_id": 1, "alert_category": 1, "severity": 1,
+                    "title_en": 1, "title_or": 1, "description_en": 1,
+                    "description_or": 1, "status": 1, "alert_date": 1,
+                },
+            )
+            .sort("alert_date", DESCENDING)
+        )
 
-            alerts = conn.execute(
-                text("""
-                    SELECT alert_id, alert_category, severity, title_en, title_or,
-                           description_en, description_or, status, alert_date
-                    FROM risk_alerts
-                    WHERE village_id = :vid AND status = 'ACTIVE'
-                    ORDER BY alert_date DESC
-                """),
-                {"vid": village_id},
-            ).mappings().all()
-
-            crop_records = conn.execute(
-                text("""
-                    SELECT c.crop_name_en, c.crop_name_or, ar.crop_year, ar.crop_season,
-                           ar.cultivated_area_ha, ar.production_tonnes, ar.yield_tonnes_per_ha
-                    FROM agricultural_records ar
-                    INNER JOIN crops c ON ar.crop_id = c.crop_id
-                    WHERE ar.district_id = :did
-                    ORDER BY ar.crop_year DESC, ar.cultivated_area_ha DESC
-                    LIMIT 40
-                """),
-                {"did": v_data["district_id"]},
-            ).mappings().all()
+        crop_records = list(
+            db["agricultural_records"]
+            .find(
+                {"district_id": v_data["district_id"]},
+                {
+                    "_id": 0, "crop_name_en": 1, "crop_name_or": 1, "crop_year": 1,
+                    "crop_season": 1, "cultivated_area_ha": 1,
+                    "production_tonnes": 1, "yield_tonnes_per_ha": 1,
+                },
+            )
+            .sort([("crop_year", DESCENDING), ("cultivated_area_ha", DESCENDING)])
+            .limit(40)
+        )
 
         w_out = None
         if w_row:
-            w_out = dict(w_row)
+            w_out = clean_doc(w_row, iso_dates=True)
             for k, val in list(w_out.items()):
-                if hasattr(val, "isoformat"):
-                    w_out[k] = val.isoformat()
-                elif hasattr(val, "__float__"):
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
                     w_out[k] = float(val)
 
-        alerts_out = []
-        for a in alerts:
-            ad = dict(a)
-            if hasattr(ad.get("alert_date"), "isoformat"):
-                ad["alert_date"] = ad["alert_date"].isoformat()
-            alerts_out.append(ad)
-
+        alerts_out = [clean_doc(a, iso_dates=True) for a in alerts]
         crops_out = []
         for cr in crop_records:
-            cd = dict(cr)
+            cd = clean_doc(cr, iso_dates=True)
             for k in ("cultivated_area_ha", "production_tonnes", "yield_tonnes_per_ha"):
                 if cd.get(k) is not None:
                     cd[k] = float(cd[k])
@@ -187,21 +138,21 @@ def get_village_details(village_id: int):
         return jsonify({"status": "error", "message": "Failed to fetch village details."}), 500
 
 
-# Preserved existing cascade endpoints
 @village_bp.route("/villages/gp/<int:gp_id>", methods=["GET"])
 def get_villages_by_gp(gp_id: int):
     try:
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text("""
-                    SELECT village_id, gp_id, village_name_en, village_name_or,
-                           lgd_code, census_code, latitude, longitude, created_at
-                    FROM villages
-                    WHERE gp_id = :gp_id
-                    ORDER BY village_name_en
-                """),
+        rows = list(
+            db["villages"]
+            .find(
                 {"gp_id": gp_id},
-            ).mappings().all()
+                {
+                    "_id": 0, "village_id": 1, "gp_id": 1, "village_name_en": 1,
+                    "village_name_or": 1, "lgd_code": 1, "census_code": 1,
+                    "latitude": 1, "longitude": 1, "created_at": 1,
+                },
+            )
+            .sort("village_name_en", ASCENDING)
+        )
         return jsonify({
             "status": "success",
             "gp_id": gp_id,
@@ -215,18 +166,18 @@ def get_villages_by_gp(gp_id: int):
 @village_bp.route("/villages/block/<int:block_id>", methods=["GET"])
 def get_villages_by_block(block_id: int):
     try:
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text("""
-                    SELECT v.village_id, v.gp_id, v.village_name_en, v.village_name_or,
-                           v.lgd_code, v.census_code, v.latitude, v.longitude, v.created_at
-                    FROM villages v
-                    INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    WHERE gp.block_id = :block_id
-                    ORDER BY v.village_name_en
-                """),
+        rows = list(
+            db["villages"]
+            .find(
                 {"block_id": block_id},
-            ).mappings().all()
+                {
+                    "_id": 0, "village_id": 1, "gp_id": 1, "village_name_en": 1,
+                    "village_name_or": 1, "lgd_code": 1, "census_code": 1,
+                    "latitude": 1, "longitude": 1, "created_at": 1,
+                },
+            )
+            .sort("village_name_en", ASCENDING)
+        )
         return jsonify({
             "status": "success",
             "block_id": block_id,
@@ -240,19 +191,18 @@ def get_villages_by_block(block_id: int):
 @village_bp.route("/villages/district/<int:district_id>", methods=["GET"])
 def get_villages_by_district(district_id: int):
     try:
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text("""
-                    SELECT v.village_id, v.gp_id, v.village_name_en, v.village_name_or,
-                           v.lgd_code, v.census_code, v.latitude, v.longitude, v.created_at
-                    FROM villages v
-                    INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    WHERE b.district_id = :district_id
-                    ORDER BY v.village_name_en
-                """),
+        rows = list(
+            db["villages"]
+            .find(
                 {"district_id": district_id},
-            ).mappings().all()
+                {
+                    "_id": 0, "village_id": 1, "gp_id": 1, "village_name_en": 1,
+                    "village_name_or": 1, "lgd_code": 1, "census_code": 1,
+                    "latitude": 1, "longitude": 1, "created_at": 1,
+                },
+            )
+            .sort("village_name_en", ASCENDING)
+        )
         return jsonify({
             "status": "success",
             "district_id": district_id,
@@ -282,30 +232,47 @@ def create_village():
     if census and not census.isdigit():
         return jsonify({"status": "error", "message": "Census code must contain digits only."}), 400
 
+    gid = int(gp_id)
+    gp_doc = db["gram_panchayats"].find_one({"gp_id": gid}, {"_id": 0})
+    if not gp_doc:
+        return jsonify({"status": "error", "message": "Invalid Gram Panchayat ID."}), 400
+
+    lat_f = float(lat) if lat not in (None, "") else None
+    lon_f = float(lon) if lon not in (None, "") else None
+
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    INSERT INTO villages (
-                        gp_id, village_name_en, village_name_or, lgd_code, census_code, latitude, longitude
-                    )
-                    VALUES (:gid, :en, :or_n, :lgd, :cen, :lat, :lon)
-                """),
-                {
-                    "gid": int(gp_id),
-                    "en": name_en[:150],
-                    "or_n": name_or[:150] if name_or else None,
-                    "lgd": lgd[:50] if lgd else None,
-                    "cen": census[:20] if census else None,
-                    "lat": float(lat) if lat not in (None, "") else None,
-                    "lon": float(lon) if lon not in (None, "") else None,
-                },
-            )
-            new_id = res.lastrowid
+        new_id = get_next_sequence("village_id")
+        doc = {
+            "village_id": new_id,
+            "gp_id": gid,
+            "gp_name_en": gp_doc.get("gp_name_en"),
+            "gp_name_or": gp_doc.get("gp_name_or"),
+            "block_id": gp_doc.get("block_id"),
+            "block_name_en": gp_doc.get("block_name_en"),
+            "block_name_or": gp_doc.get("block_name_or"),
+            "district_id": gp_doc.get("district_id"),
+            "district_name_en": gp_doc.get("district_name_en"),
+            "district_name_or": gp_doc.get("district_name_or"),
+            "village_name_en": name_en[:150],
+            "village_name_or": name_or[:150] if name_or else None,
+            "lgd_code": lgd[:50] if lgd else None,
+            "census_code": census[:20] if census else None,
+            "gis_category": None,
+            "latitude": lat_f,
+            "longitude": lon_f,
+            "area_sq_km": None,
+            "population": None,
+            "created_at": dt.datetime.now(),
+        }
+        if lat_f is not None and lon_f is not None:
+            doc["location"] = {"type": "Point", "coordinates": [lon_f, lat_f]}
+        db["villages"].insert_one(doc)
         log_activity("CREATE_VILLAGE", "ADMINISTRATIVE", "village", new_id, {"name_en": name_en, "lgd_code": lgd})
         return jsonify({"status": "success", "message": "Village created.", "village_id": new_id}), 201
+    except DuplicateKeyError:
+        return jsonify({"status": "error", "message": "Duplicate LGD code."}), 400
     except Exception:
-        return jsonify({"status": "error", "message": "Duplicate LGD code or invalid Gram Panchayat ID."}), 400
+        return jsonify({"status": "error", "message": "Unable to create village."}), 400
 
 
 @village_bp.route("/villages/<int:village_id>", methods=["PUT"])
@@ -330,48 +297,63 @@ def update_village(village_id: int):
     if census and not census.isdigit():
         return jsonify({"status": "error", "message": "Census code must contain digits only."}), 400
 
+    gid = int(gp_id)
+    gp_doc = db["gram_panchayats"].find_one({"gp_id": gid}, {"_id": 0})
+    if not gp_doc:
+        return jsonify({"status": "error", "message": "Invalid Gram Panchayat ID."}), 400
+
+    lat_f = float(lat) if lat not in (None, "") else None
+    lon_f = float(lon) if lon not in (None, "") else None
+
+    set_doc = {
+        "gp_id": gid,
+        "gp_name_en": gp_doc.get("gp_name_en"),
+        "gp_name_or": gp_doc.get("gp_name_or"),
+        "block_id": gp_doc.get("block_id"),
+        "block_name_en": gp_doc.get("block_name_en"),
+        "block_name_or": gp_doc.get("block_name_or"),
+        "district_id": gp_doc.get("district_id"),
+        "district_name_en": gp_doc.get("district_name_en"),
+        "district_name_or": gp_doc.get("district_name_or"),
+        "village_name_en": name_en[:150],
+        "village_name_or": name_or[:150] if name_or else None,
+        "lgd_code": lgd[:50] if lgd else None,
+        "census_code": census[:20] if census else None,
+        "latitude": lat_f,
+        "longitude": lon_f,
+    }
+    if area_sq_km not in (None, ""):
+        set_doc["area_sq_km"] = float(area_sq_km)
+    if population not in (None, ""):
+        set_doc["population"] = int(population)
+    if gis_category:
+        set_doc["gis_category"] = gis_category[:40]
+
+    update_ops: dict = {"$set": set_doc}
+    if lat_f is not None and lon_f is not None:
+        set_doc["location"] = {"type": "Point", "coordinates": [lon_f, lat_f]}
+    else:
+        update_ops["$unset"] = {"location": ""}
+
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    UPDATE villages
-                    SET gp_id = :gid, village_name_en = :en, village_name_or = :or_n,
-                        lgd_code = :lgd, census_code = :cen, latitude = :lat, longitude = :lon,
-                        area_sq_km = COALESCE(:area, area_sq_km),
-                        population = COALESCE(:pop, population),
-                        gis_category = COALESCE(:cat, gis_category)
-                    WHERE village_id = :vid
-                """),
-                {
-                    "gid": int(gp_id),
-                    "en": name_en[:150],
-                    "or_n": name_or[:150] if name_or else None,
-                    "lgd": lgd[:50] if lgd else None,
-                    "cen": census[:20] if census else None,
-                    "lat": float(lat) if lat not in (None, "") else None,
-                    "lon": float(lon) if lon not in (None, "") else None,
-                    "area": float(area_sq_km) if area_sq_km not in (None, "") else None,
-                    "pop": int(population) if population not in (None, "") else None,
-                    "cat": gis_category[:40] if gis_category else None,
-                    "vid": village_id,
-                },
-            )
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "Village not found."}), 404
+        res = db["villages"].update_one({"village_id": village_id}, update_ops)
+        if res.matched_count == 0:
+            return jsonify({"status": "error", "message": "Village not found."}), 404
         log_activity("UPDATE_VILLAGE", "ADMINISTRATIVE", "village", village_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "Village updated."})
-    except Exception:
+    except DuplicateKeyError:
         return jsonify({"status": "error", "message": "Unable to update village (check unique LGD constraint)."}), 400
+    except Exception:
+        return jsonify({"status": "error", "message": "Unable to update village."}), 400
 
 
 @village_bp.route("/villages/<int:village_id>", methods=["DELETE"])
 @roles_required("Administrator")
 def delete_village(village_id: int):
     try:
-        with engine.begin() as conn:
-            res = conn.execute(text("DELETE FROM villages WHERE village_id = :vid"), {"vid": village_id})
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "Village not found."}), 404
+        res = db["villages"].delete_one({"village_id": village_id})
+        if res.deleted_count == 0:
+            return jsonify({"status": "error", "message": "Village not found."}), 404
         log_activity("DELETE_VILLAGE", "ADMINISTRATIVE", "village", village_id)
         return jsonify({"status": "success", "message": "Village deleted."})
     except Exception:

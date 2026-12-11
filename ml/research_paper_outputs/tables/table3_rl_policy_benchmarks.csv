@@ -1,0 +1,6 @@
+Policy,Mean Reward,Seed Std,Yield Index,Water (mm),NPK Units,Leaching Events,Water Efficiency
+Random,0.9799,0.7846,0.559,177.29,1.276,0.487,0.3059
+Fixed Calendar,1.6455,0.556,0.4939,185.0,0.84,0.379,0.2514
+A2C,8.392,0.8052,0.8795,153.83,3.585,0.646,0.5843
+PPO,9.3185,0.7898,0.8812,185.44,1.95,0.442,0.5385
+DQN (Champion),9.4998,0.8147,0.8895,166.81,2.263,0.233,0.5625

@@ -1,7 +1,9 @@
-from flask import Blueprint, g, jsonify, request
-from sqlalchemy import text
+import datetime as dt
 
-from database import engine
+from flask import Blueprint, g, jsonify, request
+from pymongo.errors import DuplicateKeyError
+
+from database import clean_doc, db
 from services.security import (
     auth_required,
     create_access_token,
@@ -28,43 +30,37 @@ def login():
         }), 400
 
     try:
-        with engine.connect() as conn:
-            row = conn.execute(
-                text("""
-                    SELECT u.user_id, u.username, u.email, u.password_hash,
-                           u.full_name, u.full_name_or, u.phone, u.preferred_language,
-                           u.district_id, u.village_id, u.notifications_enabled,
-                           u.is_active, r.role_id, r.role_name, r.role_name_or
-                    FROM users u
-                    INNER JOIN roles r ON u.role_id = r.role_id
-                    WHERE u.username = :ident OR u.email = :ident
-                    LIMIT 1
-                """),
-                {"ident": identifier},
-            ).mappings().first()
-
-        if not row or not verify_password(password, row["password_hash"]):
+        row = db["users"].find_one(
+            {"$or": [{"username": identifier}, {"email": identifier}]},
+            {"_id": 0},
+        )
+        if not row or not verify_password(password, row.get("password_hash", "")):
             log_activity("LOGIN_FAILED", "AUTH", "user", identifier, {"reason": "invalid_credentials"})
             return jsonify({
                 "status": "error",
                 "message": "Invalid username/email or password.",
             }), 401
 
-        if not row["is_active"]:
+        if not row.get("is_active"):
             log_activity("LOGIN_BLOCKED_INACTIVE", "AUTH", "user", row["user_id"])
             return jsonify({
                 "status": "error",
                 "message": "Account is deactivated. Contact the system administrator.",
             }), 403
 
-        user_dict = dict(row)
+        if not row.get("role_name") and row.get("role_id") is not None:
+            r_doc = db["roles"].find_one({"role_id": int(row["role_id"])}, {"_id": 0})
+            if r_doc:
+                row["role_name"] = r_doc.get("role_name")
+                row["role_name_or"] = r_doc.get("role_name_or")
+
+        user_dict = clean_doc(row, iso_dates=True)
         user_dict.pop("password_hash", None)
 
-        with engine.begin() as conn:
-            conn.execute(
-                text("UPDATE users SET last_login_at = NOW() WHERE user_id = :uid"),
-                {"uid": user_dict["user_id"]},
-            )
+        db["users"].update_one(
+            {"user_id": int(user_dict["user_id"])},
+            {"$set": {"last_login_at": dt.datetime.now()}},
+        )
 
         token = create_access_token(user_dict)
         log_activity("LOGIN_SUCCESS", "AUTH", "user", user_dict["user_id"], user=user_dict)
@@ -95,10 +91,7 @@ def logout():
 @auth_bp.route("/profile", methods=["GET"])
 @auth_required
 def get_profile():
-    user = dict(g.current_user)
-    for k, v in list(user.items()):
-        if hasattr(v, "isoformat"):
-            user[k] = v.isoformat()
+    user = clean_doc(g.current_user, iso_dates=True)
     return jsonify({
         "status": "success",
         "data": user,
@@ -109,7 +102,7 @@ def get_profile():
 @auth_required
 def update_profile():
     data = request.get_json(silent=True) or {}
-    uid = g.current_user["user_id"]
+    uid = int(g.current_user["user_id"])
 
     # SECURITY RULE: Users must NOT be able to change their own role
     if "role_id" in data or "role" in data or "role_name" in data:
@@ -133,32 +126,37 @@ def update_profile():
     if len(full_name) < 2 or "@" not in email:
         return jsonify({"status": "error", "message": "Valid full name and email are required."}), 400
 
+    did_val = int(district_id) if district_id else None
+    vid_val = int(village_id) if village_id else None
+    d_name_en = None
+    if did_val:
+        d_doc = db["districts"].find_one({"district_id": did_val}, {"district_name_en": 1})
+        d_name_en = d_doc.get("district_name_en") if d_doc else None
+
     try:
-        with engine.begin() as conn:
-            conn.execute(
-                text("""
-                    UPDATE users
-                    SET full_name = :fn, full_name_or = :fn_or, email = :em, phone = :ph,
-                        preferred_language = :lang, notifications_enabled = :notif,
-                        district_id = :did, village_id = :vid
-                    WHERE user_id = :uid
-                """),
-                {
-                    "fn": full_name[:150],
-                    "fn_or": full_name_or[:150] if full_name_or else None,
-                    "em": email[:150],
-                    "ph": phone[:25] if phone else None,
-                    "lang": pref_lang,
-                    "notif": notif,
-                    "did": int(district_id) if district_id else None,
-                    "vid": int(village_id) if village_id else None,
-                    "uid": uid,
-                },
-            )
+        db["users"].update_one(
+            {"user_id": uid},
+            {
+                "$set": {
+                    "full_name": full_name[:150],
+                    "full_name_or": full_name_or[:150] if full_name_or else None,
+                    "email": email[:150],
+                    "phone": phone[:25] if phone else None,
+                    "preferred_language": pref_lang,
+                    "notifications_enabled": notif,
+                    "district_id": did_val,
+                    "district_name_en": d_name_en,
+                    "village_id": vid_val,
+                    "updated_at": dt.datetime.now(),
+                }
+            },
+        )
         log_activity("PROFILE_UPDATED", "PROFILE", "user", uid)
         return jsonify({"status": "success", "message": "Profile updated successfully."})
-    except Exception:
+    except DuplicateKeyError:
         return jsonify({"status": "error", "message": "Unable to update profile (email may already be in use)."}), 400
+    except Exception:
+        return jsonify({"status": "error", "message": "Unable to update profile."}), 400
 
 
 @auth_bp.route("/change-password", methods=["POST"])
@@ -174,22 +172,15 @@ def change_password():
             "message": "New password must be at least 8 characters long.",
         }), 400
 
-    uid = g.current_user["user_id"]
-    with engine.connect() as conn:
-        row = conn.execute(
-            text("SELECT password_hash FROM users WHERE user_id = :uid"),
-            {"uid": uid},
-        ).mappings().first()
-
-    if not row or not verify_password(current_pw, row["password_hash"]):
+    uid = int(g.current_user["user_id"])
+    row = db["users"].find_one({"user_id": uid}, {"password_hash": 1})
+    if not row or not verify_password(current_pw, row.get("password_hash", "")):
         return jsonify({"status": "error", "message": "Current password is incorrect."}), 401
 
-    new_hash = hash_password(new_pw)
-    with engine.begin() as conn:
-        conn.execute(
-            text("UPDATE users SET password_hash = :ph WHERE user_id = :uid"),
-            {"ph": new_hash, "uid": uid},
-        )
+    db["users"].update_one(
+        {"user_id": uid},
+        {"$set": {"password_hash": hash_password(new_pw), "updated_at": dt.datetime.now()}},
+    )
     log_activity("PASSWORD_CHANGED", "PROFILE", "user", uid)
     return jsonify({"status": "success", "message": "Password changed successfully."})
 
@@ -205,5 +196,5 @@ def forgot_password():
     log_activity("PASSWORD_RESET_REQUESTED", "AUTH", "email", email)
     return jsonify({
         "status": "success",
-        "message": "Password reset request logged. In local institutional mode, an Administrator can reset your password in the Administration panel.",
+        "message": "Password reset request logged. In institutional mode, an Administrator can reset your password in the Administration panel.",
     })

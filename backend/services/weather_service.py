@@ -4,12 +4,11 @@ import time
 import urllib.request
 from typing import Any
 
-from sqlalchemy import text
+from pymongo import ASCENDING, DESCENDING
 
 from config import Config
-from database import engine
+from database import clean_doc, db, get_next_sequence
 
-# WMO Weather interpretation codes mapped to English & Odia
 WMO_CONDITIONS = {
     0: ("Clear Sky", "ପରିଷ୍କାର ଆକାଶ"),
     1: ("Mainly Clear", "ମୁଖ୍ୟତଃ ପରିଷ୍କାର"),
@@ -58,14 +57,6 @@ def degrees_to_cardinal(deg: Any) -> str:
 
 
 def generate_agricultural_weather_insights(current: dict, forecast_days: list[dict]) -> list[dict]:
-    """
-    Scientifically justified agro-meteorological thresholds (IMD & OUAT Odisha guidelines):
-      - Heavy Rainfall Risk: 24h rainfall >= 64.5 mm (IMD Heavy Rain criterion)
-      - High Wind / Lodging Risk: Wind gusts >= 40 km/h or sustained wind >= 30 km/h
-      - Heat Stress Risk: Max temperature >= 38.0 °C (spikelet sterility / evapotranspiration surge)
-      - High Humidity Fungal/Blast Risk: Relative humidity >= 85% with temp 20-32 °C
-      - Dry Spell / Potential Water Stress: Next 5-day cumulative rain < 5 mm and max temp >= 32 °C
-    """
     insights = []
     rain_today = float(current.get("rainfall") or 0.0)
     temp_now = float(current.get("temperature") or 0.0)
@@ -145,24 +136,19 @@ def generate_agricultural_weather_insights(current: dict, forecast_days: list[di
 
 
 def get_village_geo(village_id: int) -> dict | None:
-    with engine.connect() as conn:
-        row = conn.execute(
-            text("""
-                SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                       v.latitude, v.longitude,
-                       gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                       b.block_id, b.block_name_en, b.block_name_or,
-                       d.district_id, d.district_name_en, d.district_name_or,
-                       d.latitude AS district_lat, d.longitude AS district_lon
-                FROM villages v
-                INNER JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                INNER JOIN blocks b ON gp.block_id = b.block_id
-                INNER JOIN districts d ON b.district_id = d.district_id
-                WHERE v.village_id = :vid
-            """),
-            {"vid": int(village_id)},
-        ).mappings().first()
-    return dict(row) if row else None
+    row = db["villages"].find_one({"village_id": int(village_id)}, {"_id": 0, "location": 0})
+    if not row:
+        return None
+    out = clean_doc(row, iso_dates=True)
+    if out.get("district_id") is not None:
+        d_doc = db["districts"].find_one(
+            {"district_id": int(out["district_id"])},
+            {"_id": 0, "latitude": 1, "longitude": 1},
+        )
+        if d_doc:
+            out["district_lat"] = d_doc.get("latitude")
+            out["district_lon"] = d_doc.get("longitude")
+    return out
 
 
 def _build_current_telemetry(cur_raw: dict, t_min_today: Any, t_max_today: Any, sunrise_today: str | None, sunset_today: str | None) -> dict:
@@ -229,7 +215,6 @@ def _open_meteo_url(lat: float, lon: float, include_daily: bool = True) -> str:
 
 
 def fetch_coordinate_live_telemetry(lat: float, lon: float, label_en: str = "GPS Location", label_or: str = "GPS ସ୍ଥାନ") -> dict:
-    """Direct real-time environmental telemetry for arbitrary WGS84 coordinates (e.g., browser GPS)."""
     url = _open_meteo_url(lat, lon, include_daily=True)
     today = dt.date.today()
     today_str = today.isoformat()
@@ -307,7 +292,7 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
     if not v_info:
         return {"status": "not_found", "message": "Village not found."}
 
-    if v_info["latitude"] is None or v_info["longitude"] is None:
+    if v_info.get("latitude") is None or v_info.get("longitude") is None:
         return {
             "status": "coordinates_missing",
             "data_type": "UNAVAILABLE",
@@ -318,33 +303,27 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
 
     lat = float(v_info["latitude"])
     lon = float(v_info["longitude"])
-    today = dt.date.today()
+    today_str = dt.date.today().isoformat()
 
-    # 1. Check fresh cache in MySQL within 10-minute live telemetry window (unless force_refresh=True)
     live_ttl_minutes = min(10, int(getattr(Config, "WEATHER_CACHE_TTL_MINUTES", 10)))
     if not force_refresh:
-        with engine.connect() as conn:
-            cached = conn.execute(
-                text("""
-                    SELECT * FROM weather_data
-                    WHERE village_id = :vid AND recorded_date = :rdate AND data_type = 'REAL_LIVE'
-                    ORDER BY observed_at DESC LIMIT 1
-                """),
-                {"vid": village_id, "rdate": today},
-            ).mappings().first()
-
-        if cached and cached["raw_payload"]:
+        cached = db["weather_data"].find_one(
+            {"village_id": int(village_id), "recorded_date": today_str, "data_type": "REAL_LIVE"},
+            {"_id": 0},
+            sort=[("observed_at", DESCENDING)],
+        )
+        if cached and cached.get("raw_payload"):
             obs_time = cached["observed_at"]
+            if isinstance(obs_time, str):
+                obs_time = dt.datetime.fromisoformat(obs_time)
             age_minutes = (dt.datetime.now() - obs_time).total_seconds() / 60.0
-            payload = json.loads(cached["raw_payload"]) if isinstance(cached["raw_payload"], str) else cached["raw_payload"]
-            # Ensure older cached rows lacking soil_temp_0cm_c / wind_gusts trigger a fresh live fetch
+            payload = json.loads(cached["raw_payload"]) if isinstance(cached["raw_payload"], str) else dict(cached["raw_payload"])
             has_extended = "soil_temp_0cm_c" in (payload.get("current") or {}) and "wind_gusts" in (payload.get("current") or {})
             if age_minutes <= live_ttl_minutes and has_extended:
                 payload["cache_hit"] = True
                 payload["last_updated"] = obs_time.isoformat()
                 return payload
 
-    # 2. Live Open-Meteo Forecast + Current + Past 7 Days Request
     url = _open_meteo_url(lat, lon, include_daily=True)
 
     try:
@@ -355,7 +334,6 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
         daily = raw.get("daily", {})
 
         dates = daily.get("time", [])
-        today_str = today.isoformat()
         today_idx = dates.index(today_str) if today_str in dates else (len(dates) // 2 if dates else 0)
 
         t_max_today = daily["temperature_2m_max"][today_idx] if dates else cur_raw.get("temperature_2m")
@@ -394,12 +372,13 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
 
         insights = generate_agricultural_weather_insights(current_obj, forecast_days)
 
+        now_dt = dt.datetime.now()
         result_bundle = {
             "status": "success",
             "data_type": "REAL_LIVE",
             "source": "Open-Meteo Live Telemetry (15-min Assimilation)",
             "cache_hit": False,
-            "last_updated": dt.datetime.now().isoformat(),
+            "last_updated": now_dt.isoformat(),
             "village": {
                 "village_id": v_info["village_id"],
                 "village_name_en": v_info["village_name_en"],
@@ -418,72 +397,53 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
             "agricultural_insights": insights,
         }
 
-        with engine.begin() as conn:
-            conn.execute(
-                text("""
-                    INSERT INTO weather_data (
-                        village_id, recorded_date, observed_at, temperature, temp_min, temp_max,
-                        feels_like, rainfall, humidity, wind_speed, wind_direction, cloud_cover,
-                        pressure_hpa, weather_condition, sunrise, sunset, source, data_type, raw_payload
-                    )
-                    VALUES (
-                        :vid, :rdate, NOW(), :temp, :tmin, :tmax, :feels, :rain, :hum,
-                        :wind, :wdir, :cloud, :press, :cond, :srise, :sset, :src, 'REAL_LIVE', :payload
-                    )
-                    ON DUPLICATE KEY UPDATE
-                        observed_at = NOW(),
-                        temperature = VALUES(temperature),
-                        temp_min = VALUES(temp_min),
-                        temp_max = VALUES(temp_max),
-                        feels_like = VALUES(feels_like),
-                        rainfall = VALUES(rainfall),
-                        humidity = VALUES(humidity),
-                        wind_speed = VALUES(wind_speed),
-                        wind_direction = VALUES(wind_direction),
-                        cloud_cover = VALUES(cloud_cover),
-                        pressure_hpa = VALUES(pressure_hpa),
-                        weather_condition = VALUES(weather_condition),
-                        raw_payload = VALUES(raw_payload)
-                """),
-                {
-                    "vid": village_id,
-                    "rdate": today,
-                    "temp": current_obj["temperature"],
-                    "tmin": current_obj["temp_min"],
-                    "tmax": current_obj["temp_max"],
-                    "feels": current_obj["feels_like"],
-                    "rain": current_obj["rainfall"],
-                    "hum": current_obj["humidity"],
-                    "wind": current_obj["wind_speed"],
-                    "wdir": current_obj["wind_direction"],
-                    "cloud": current_obj["cloud_cover"],
-                    "press": current_obj["pressure_hpa"],
-                    "cond": current_obj["weather_condition"],
-                    "srise": current_obj["sunrise"],
-                    "sset": current_obj["sunset"],
-                    "src": "Open-Meteo",
-                    "payload": json.dumps(result_bundle, ensure_ascii=False),
-                },
-            )
+        filt = {"village_id": int(village_id), "recorded_date": today_str, "data_type": "REAL_LIVE"}
+        set_fields = {
+            "observed_at": now_dt,
+            "village_name_en": v_info["village_name_en"],
+            "village_name_or": v_info["village_name_or"],
+            "district_id": v_info["district_id"],
+            "district_name_en": v_info["district_name_en"],
+            "district_name_or": v_info["district_name_or"],
+            "temperature": current_obj["temperature"],
+            "temp_min": current_obj["temp_min"],
+            "temp_max": current_obj["temp_max"],
+            "feels_like": current_obj["feels_like"],
+            "rainfall": current_obj["rainfall"],
+            "humidity": current_obj["humidity"],
+            "wind_speed": current_obj["wind_speed"],
+            "wind_direction": current_obj["wind_direction"],
+            "cloud_cover": current_obj["cloud_cover"],
+            "pressure_hpa": current_obj["pressure_hpa"],
+            "weather_condition": current_obj["weather_condition"],
+            "sunrise": current_obj["sunrise"],
+            "sunset": current_obj["sunset"],
+            "source": "Open-Meteo",
+            "raw_payload": result_bundle,
+        }
+        existing = db["weather_data"].find_one(filt, {"weather_id": 1})
+        if existing:
+            db["weather_data"].update_one(filt, {"$set": set_fields})
+        else:
+            set_fields["weather_id"] = get_next_sequence("weather_id")
+            set_fields.update(filt)
+            db["weather_data"].insert_one(set_fields)
+
         return result_bundle
 
     except Exception:
-        with engine.connect() as conn:
-            fallback_row = conn.execute(
-                text("""
-                    SELECT * FROM weather_data
-                    WHERE village_id = :vid AND raw_payload IS NOT NULL
-                    ORDER BY observed_at DESC LIMIT 1
-                """),
-                {"vid": village_id},
-            ).mappings().first()
-
+        fallback_row = db["weather_data"].find_one(
+            {"village_id": int(village_id), "raw_payload": {"$ne": None}},
+            {"_id": 0},
+            sort=[("observed_at", DESCENDING)],
+        )
         if fallback_row:
-            payload = json.loads(fallback_row["raw_payload"]) if isinstance(fallback_row["raw_payload"], str) else fallback_row["raw_payload"]
+            payload = json.loads(fallback_row["raw_payload"]) if isinstance(fallback_row["raw_payload"], str) else dict(fallback_row["raw_payload"])
             payload["data_type"] = "CACHED"
             payload["cache_hit"] = True
             payload["fallback_mode"] = True
-            payload["last_updated"] = fallback_row["observed_at"].isoformat()
+            obs_t = fallback_row["observed_at"]
+            payload["last_updated"] = obs_t.isoformat() if hasattr(obs_t, "isoformat") else str(obs_t)
             payload["fallback_notice"] = "External weather API is temporarily unreachable; showing verified cached observation."
             return payload
 
@@ -502,28 +462,23 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
 
 
 def fetch_odisha_live_districts_grid(force_refresh: bool = False) -> dict:
-    """
-    Fetches real-time Wind, Rain, Air Temperature, and Soil Surface Temperature
-    across all 30 Odisha Districts in a single batched Open-Meteo query.
-    """
     now_ts = time.time()
     if not force_refresh and _GRID_CACHE["data"] is not None and (now_ts - _GRID_CACHE["ts"]) < 180.0:
         cached_resp = dict(_GRID_CACHE["data"])
         cached_resp["cache_hit"] = True
         return cached_resp
 
-    with engine.connect() as conn:
-        districts = conn.execute(
-            text("""
-                SELECT district_id, district_name_en, district_name_or, latitude, longitude
-                FROM districts
-                WHERE latitude IS NOT NULL AND longitude IS NOT NULL
-                ORDER BY district_name_en ASC
-            """)
-        ).mappings().all()
+    districts = list(
+        db["districts"]
+        .find(
+            {"latitude": {"$ne": None}, "longitude": {"$ne": None}},
+            {"_id": 0, "district_id": 1, "district_name_en": 1, "district_name_or": 1, "latitude": 1, "longitude": 1},
+        )
+        .sort("district_name_en", ASCENDING)
+    )
 
     if not districts:
-        return {"status": "error", "message": "No district coordinates found in MySQL."}
+        return {"status": "error", "message": "No district coordinates found in MongoDB Atlas."}
 
     lats = ",".join(f"{float(d['latitude']):.4f}" for d in districts)
     lons = ",".join(f"{float(d['longitude']):.4f}" for d in districts)

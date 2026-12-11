@@ -1,3 +1,4 @@
+import datetime as dt
 import base64
 import io
 import json
@@ -13,14 +14,14 @@ import joblib
 import numpy as np
 import pandas as pd
 from PIL import Image
-from sqlalchemy import text
+from pymongo import ASCENDING
 import timm
 import torch
 from torchvision import models as tv_models
 from torchvision import transforms
 
 from config import Config
-from database import engine
+from database import clean_doc, db, get_next_sequence
 from project_paths import PROJECT_DIR
 
 ML_DIR = PROJECT_DIR / "ml"
@@ -546,39 +547,36 @@ def predict_crop_yield_service(payload: dict, user_id: int | None = None) -> tup
         "irrigation_type": irrigation_type,
     }
 
-    with engine.begin() as conn:
-        conn.execute(
-            text("""
-                INSERT INTO yield_predictions (
-                    village_id, district_id, user_id, crop_name, crop_season,
-                    cultivated_area_ha, rainfall_mm, temperature_c, soil_type, irrigation_type,
-                    predicted_yield_t_ha, predicted_total_tonnes, uncertainty_low_t_ha, uncertainty_high_t_ha,
-                    model_version, input_summary_json
-                )
-                VALUES (
-                    :vid, :did, :uid, :crop, :season, :area, :rain, :temp, :soil, :irrig,
-                    :pyield, :ptot, :ulow, :uhigh, :mver, :isum
-                )
-            """),
-            {
-                "vid": int(village_id) if village_id else None,
-                "did": int(district_id),
-                "uid": user_id,
-                "crop": canonical_crop,
-                "season": canonical_season,
-                "area": area_ha,
-                "rain": rainfall_mm,
-                "temp": mean_temp_c,
-                "soil": soil_type,
-                "irrig": irrigation_type,
-                "pyield": round(pred_yield, 4),
-                "ptot": total_tonnes,
-                "ulow": round(low_q10, 4),
-                "uhigh": round(high_q90, 4),
-                "mver": bundle["model_version"],
-                "isum": json.dumps(input_summary, ensure_ascii=False),
-            },
-        )
+    vid_int = int(village_id) if village_id else None
+    v_name_en = None
+    if vid_int:
+        v_doc = db["villages"].find_one({"village_id": vid_int}, {"village_name_en": 1})
+        v_name_en = v_doc.get("village_name_en") if v_doc else None
+    d_doc = db["districts"].find_one({"district_id": int(district_id)}, {"district_name_en": 1, "district_name_or": 1})
+
+    db["yield_predictions"].insert_one({
+        "prediction_id": get_next_sequence("prediction_id"),
+        "village_id": vid_int,
+        "village_name_en": v_name_en,
+        "district_id": int(district_id),
+        "district_name_en": d_doc.get("district_name_en") if d_doc else canonical_dist,
+        "district_name_or": d_doc.get("district_name_or") if d_doc else None,
+        "user_id": user_id,
+        "crop_name": canonical_crop,
+        "crop_season": canonical_season,
+        "cultivated_area_ha": area_ha,
+        "rainfall_mm": rainfall_mm,
+        "temperature_c": mean_temp_c,
+        "soil_type": soil_type,
+        "irrigation_type": irrigation_type,
+        "predicted_yield_t_ha": round(pred_yield, 4),
+        "predicted_total_tonnes": total_tonnes,
+        "uncertainty_low_t_ha": round(low_q10, 4),
+        "uncertainty_high_t_ha": round(high_q90, 4),
+        "model_version": bundle["model_version"],
+        "input_summary_json": input_summary,
+        "created_at": dt.datetime.now(),
+    })
 
     return {
         "status": "success",
@@ -703,40 +701,35 @@ def get_rl_recommendation_service(payload: dict, user_id: int | None = None) -> 
     }
 
     village_id = payload.get("village_id")
-    with engine.begin() as conn:
-        conn.execute(
-            text("""
-                INSERT INTO rl_recommendations (
-                    village_id, user_id, crop_name, growth_stage, soil_moisture_pct,
-                    rainfall_mm, temperature_c, soil_type, irrigation_available,
-                    recommended_action_code, recommended_action_en, recommended_action_or,
-                    reason_en, reason_or, expected_outcome_json, model_name, model_version, is_simulation_based
-                )
-                VALUES (
-                    :vid, :uid, :crop, :stage, :sm, :rain, :temp, :soil, :irrig,
-                    :acode, :aen, :aor, :ren, :ror, :eout, :mname, :mver, TRUE
-                )
-            """),
-            {
-                "vid": int(village_id) if village_id else None,
-                "uid": user_id,
-                "crop": crop_key,
-                "stage": GROWTH_STAGES[stage_idx],
-                "sm": soil_moisture,
-                "rain": rainfall_mm,
-                "temp": temperature_c,
-                "soil": soil_type,
-                "irrig": irrig_avail,
-                "acode": act_info["code"],
-                "aen": act_info["en"],
-                "aor": act_info["or"],
-                "ren": reason_en,
-                "ror": reason_or,
-                "eout": json.dumps(expected_outcome),
-                "mname": f"{rl_report['selected_algorithm']} Policy (Stable-Baselines3)",
-                "mver": rl_report["model_version"],
-            },
-        )
+    vid_int = int(village_id) if village_id else None
+    v_name_en = None
+    if vid_int:
+        v_doc = db["villages"].find_one({"village_id": vid_int}, {"village_name_en": 1})
+        v_name_en = v_doc.get("village_name_en") if v_doc else None
+
+    db["rl_recommendations"].insert_one({
+        "recommendation_id": get_next_sequence("recommendation_id"),
+        "village_id": vid_int,
+        "village_name_en": v_name_en,
+        "user_id": user_id,
+        "crop_name": crop_key,
+        "growth_stage": GROWTH_STAGES[stage_idx],
+        "soil_moisture_pct": soil_moisture,
+        "rainfall_mm": rainfall_mm,
+        "temperature_c": temperature_c,
+        "soil_type": soil_type,
+        "irrigation_available": irrig_avail,
+        "recommended_action_code": act_info["code"],
+        "recommended_action_en": act_info["en"],
+        "recommended_action_or": act_info["or"],
+        "reason_en": reason_en,
+        "reason_or": reason_or,
+        "expected_outcome_json": expected_outcome,
+        "model_name": f"{rl_report['selected_algorithm']} Policy (Stable-Baselines3)",
+        "model_version": rl_report["model_version"],
+        "is_simulation_based": True,
+        "created_at": dt.datetime.now(),
+    })
 
     return {
         "status": "success",
@@ -989,35 +982,23 @@ def predict_plant_disease_service(
                 "ସଠିକ୍ ପରୀକ୍ଷଣ ପାଇଁ ବ୍ଲକ କୃଷି ଅଧିକାରୀଙ୍କ ସହ ପରାମର୍ଶ କରନ୍ତୁ।"
             )
 
-    with engine.begin() as conn:
-        conn.execute(
-            text("""
-                INSERT INTO disease_predictions (
-                    village_id, user_id, crop_selected, predicted_crop, predicted_disease,
-                    canonical_label, confidence, model_used, model_version,
-                    secondary_model_json, image_filename, advisory_en, advisory_or
-                )
-                VALUES (
-                    :vid, :uid, :csel, :pcrop, :pdis, :clbl, :conf, :mused, :mver,
-                    :sec, :fname, :aen, :aor
-                )
-            """),
-            {
-                "vid": int(village_id) if village_id else None,
-                "uid": user_id,
-                "csel": crop_selected,
-                "pcrop": primary["predicted_crop"],
-                "pdis": primary["predicted_disease"],
-                "clbl": primary["canonical_label"],
-                "conf": primary["confidence"],
-                "mused": primary["model_name"],
-                "mver": primary["model_version"],
-                "sec": json.dumps({k: v for k, v in secondary.items() if k != "gradcam_overlay"}) if secondary else None,
-                "fname": image_filename[:250],
-                "aen": adv_en,
-                "aor": adv_or,
-            },
-        )
+    db["disease_predictions"].insert_one({
+        "disease_pred_id": get_next_sequence("disease_pred_id"),
+        "village_id": int(village_id) if village_id else None,
+        "user_id": user_id,
+        "crop_selected": crop_selected,
+        "predicted_crop": primary["predicted_crop"],
+        "predicted_disease": primary["predicted_disease"],
+        "canonical_label": primary["canonical_label"],
+        "confidence": primary["confidence"],
+        "model_used": primary["model_name"],
+        "model_version": primary["model_version"],
+        "secondary_model_json": {k: v for k, v in secondary.items() if k != "gradcam_overlay"} if secondary else None,
+        "image_filename": image_filename[:250],
+        "advisory_en": adv_en,
+        "advisory_or": adv_or,
+        "created_at": dt.datetime.now(),
+    })
 
     return {
         "status": "success",
@@ -1039,47 +1020,17 @@ def predict_plant_disease_service(
 
 
 def get_model_registry_dashboard() -> list[dict]:
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT model_id, model_key, model_name, model_type, algorithm, version,
-                       dataset_name, trained_samples, features_json, target_name,
-                       hyperparameters_json, metrics_json, artifact_path, model_size_mb,
-                       status, limitations, trained_at, updated_at
-                FROM model_registry
-                ORDER BY model_id
-            """)
-        ).mappings().all()
-
-        evals = conn.execute(
-            text("SELECT * FROM model_evaluations ORDER BY eval_id")
-        ).mappings().all()
+    rows = list(db["model_registry"].find({}, {"_id": 0}).sort("model_id", ASCENDING))
+    evals = list(db["model_evaluations"].find({}, {"_id": 0}).sort("eval_id", ASCENDING))
 
     evals_by_mid: dict[int, list[dict]] = {}
     for ev in evals:
-        d = dict(ev)
-        for k, v in list(d.items()):
-            if hasattr(v, "isoformat"):
-                d[k] = v.isoformat()
-            elif isinstance(v, str) and k.endswith("_json"):
-                try:
-                    d[k] = json.loads(v)
-                except Exception:
-                    pass
+        d = clean_doc(ev, iso_dates=True)
         evals_by_mid.setdefault(int(ev["model_id"]), []).append(d)
 
     out = []
     for r in rows:
-        item = dict(r)
-        for k in ["features_json", "hyperparameters_json", "metrics_json"]:
-            if isinstance(item.get(k), str):
-                try:
-                    item[k] = json.loads(item[k])
-                except Exception:
-                    pass
-        for k in ["trained_at", "updated_at"]:
-            if hasattr(item.get(k), "isoformat"):
-                item[k] = item[k].isoformat()
+        item = clean_doc(r, iso_dates=True)
         if item.get("model_size_mb") is not None:
             item["model_size_mb"] = float(item["model_size_mb"])
         item["evaluations"] = evals_by_mid.get(int(r["model_id"]), [])

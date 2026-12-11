@@ -8,10 +8,10 @@ import time
 import urllib.request
 from typing import Any
 
-from sqlalchemy import text
+from pymongo import ASCENDING, DESCENDING
 
 from config import Config
-from database import engine
+from database import clean_doc, db, get_next_sequence
 from routes.gis_routes import find_nearest_odisha_village
 from services.ai_service import get_rl_recommendation_service, predict_crop_yield_service
 from services.weather_service import fetch_village_weather_bundle
@@ -223,195 +223,170 @@ def _extract_crop_from_text(text_str: str) -> str | None:
 def _load_session_context(session_id: str) -> dict:
     """Reconstructs recent crop & location memory from conversation history for multi-turn follow-ups."""
     mem = {"last_crop": None, "last_village_id": None, "recent_user_messages": []}
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT sender, message_text, village_id
-                FROM sathi_conversations
-                WHERE session_id = :sid
-                ORDER BY message_id DESC
-                LIMIT 10
-            """),
-            {"sid": session_id[:80]},
-        ).mappings().all()
+    rows = list(
+        db["sathi_conversations"]
+        .find(
+            {"session_id": session_id[:80]},
+            {"_id": 0, "sender": 1, "message_text": 1, "village_id": 1},
+        )
+        .sort("message_id", DESCENDING)
+        .limit(10)
+    )
 
     for r in rows:
-        if mem["last_village_id"] is None and r["village_id"]:
+        if mem["last_village_id"] is None and r.get("village_id"):
             mem["last_village_id"] = int(r["village_id"])
-        if r["sender"] == "user":
-            mem["recent_user_messages"].append(r["message_text"] or "")
+        if r.get("sender") == "user":
+            mem["recent_user_messages"].append(r.get("message_text") or "")
             if mem["last_crop"] is None:
-                found_c = _extract_crop_from_text(r["message_text"] or "")
+                found_c = _extract_crop_from_text(r.get("message_text") or "")
                 if found_c:
                     mem["last_crop"] = found_c
     return mem
+
+
+_VILLAGE_LOC_PROJECTION = {
+    "_id": 0,
+    "village_id": 1,
+    "village_name_en": 1,
+    "village_name_or": 1,
+    "lgd_code": 1,
+    "census_code": 1,
+    "latitude": 1,
+    "longitude": 1,
+    "gp_id": 1,
+    "gp_name_en": 1,
+    "gp_name_or": 1,
+    "block_id": 1,
+    "block_name_en": 1,
+    "block_name_or": 1,
+    "district_id": 1,
+    "district_name_en": 1,
+    "district_name_or": 1,
+}
 
 
 def _tool_resolve_location(village_id: int | None, district_id: int | None, text_query: str) -> tuple[dict | None, list[dict]]:
     q_raw = (text_query or "").strip()
     low_q = q_raw.lower()
 
-    with engine.connect() as conn:
-        # 1. Explicit 6-digit LGD code in message
-        lgd_match = re.search(r"\b(\d{6})\b", q_raw)
-        if lgd_match:
-            row = conn.execute(
-                text("""
-                    SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                           v.latitude, v.longitude, gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or
-                    FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE v.lgd_code = :lgd LIMIT 1
-                """),
-                {"lgd": lgd_match.group(1)},
-            ).mappings().first()
+    # 1. Explicit 6-digit LGD code in message
+    lgd_match = re.search(r"\b(\d{6})\b", q_raw)
+    if lgd_match:
+        row = db["villages"].find_one({"lgd_code": lgd_match.group(1)}, _VILLAGE_LOC_PROJECTION)
+        if row:
+            return clean_doc(row), [clean_doc(row)]
+
+    # 2. Explicit village name mentioned in message (with Block -> District -> GP disambiguation)
+    stop = {
+        "weather", "rain", "wind", "temp", "temperature", "crop", "crops", "rice", "paddy", "yield",
+        "disease", "leaf", "leaves", "blast", "blight", "alert", "risk", "soil", "water", "irrigation",
+        "fertilizer", "urea", "stage", "current", "odisha", "village", "block", "district", "india",
+        "panchayat", "gram", "scheme", "schemes", "kalia", "kisan", "help", "what", "which", "when",
+        "today", "tomorrow", "about", "tell", "give", "show", "problem", "solution", "advice", "best",
+        "suitable", "cultivate", "plant", "improve", "market", "price", "prices", "nearby", "heavy",
+        "rainfall", "precautions", "season", "next", "yellow", "turning", "apply", "should", "farmer",
+        "farmers", "available", "area", "location", "selected", "during", "take", "from", "with", "that",
+    }
+    tokens = [w for w in re.findall(r"[a-zA-Z\u0B00-\u0B7F]{4,}", q_raw) if w.lower() not in stop]
+    for tok in tokens:
+        clean_tok = re.sub(r"(ଠାରେ|ରେ|କୁ|ର)$", "", tok) if ODIA_UNICODE_RE.search(tok) else tok
+        if len(clean_tok) < 4:
+            continue
+        exact_ci = re.compile(f"^{re.escape(clean_tok)}$", re.IGNORECASE)
+        v_matches = list(
+            db["villages"].find(
+                {"$or": [{"village_name_en": exact_ci}, {"village_name_or": clean_tok}]},
+                _VILLAGE_LOC_PROJECTION,
+            )
+        )
+        if v_matches:
+            cands = [clean_doc(r) for r in v_matches]
+            blk_hits = [
+                c for c in cands
+                if (c.get("block_name_en") or "").lower() in low_q
+                or (c.get("block_name_or") and c["block_name_or"] in q_raw)
+            ]
+            if blk_hits:
+                cands = blk_hits
+            dist_hits = [
+                c for c in cands
+                if (c.get("district_name_en") or "").lower() in low_q
+                or (c.get("district_name_or") and c["district_name_or"] in q_raw)
+            ]
+            if dist_hits:
+                cands = dist_hits
+            gp_hits = [
+                c for c in cands
+                if ((c.get("gp_name_en") or "").lower() != clean_tok.lower() and (c.get("gp_name_en") or "").lower() in low_q)
+                or (c.get("gp_name_or") and c["gp_name_or"] != clean_tok and c["gp_name_or"] in q_raw)
+            ]
+            if gp_hits:
+                return gp_hits[0], gp_hits
+            return cands[0], cands
+
+    # 3. Active UI / Session Village Context
+    if village_id:
+        row = db["villages"].find_one({"village_id": int(village_id)}, _VILLAGE_LOC_PROJECTION)
+        if row:
+            return clean_doc(row), [clean_doc(row)]
+
+    # 4. Mentioned District name in message
+    districts = list(
+        db["districts"].find({}, {"_id": 0, "district_id": 1, "district_name_en": 1, "district_name_or": 1})
+    )
+    for d in districts:
+        if (d.get("district_name_en") or "").lower() in low_q or (d.get("district_name_or") and d["district_name_or"] in q_raw):
+            row = db["villages"].find_one(
+                {"district_id": d["district_id"], "latitude": {"$ne": None}},
+                _VILLAGE_LOC_PROJECTION,
+                sort=[("village_id", ASCENDING)],
+            )
             if row:
-                return dict(row), [dict(row)]
+                return clean_doc(row), [clean_doc(row)]
 
-        # 2. Explicit village name mentioned in message (with Block -> District -> GP disambiguation)
-        stop = {
-            "weather", "rain", "wind", "temp", "temperature", "crop", "crops", "rice", "paddy", "yield",
-            "disease", "leaf", "leaves", "blast", "blight", "alert", "risk", "soil", "water", "irrigation",
-            "fertilizer", "urea", "stage", "current", "odisha", "village", "block", "district", "india",
-            "panchayat", "gram", "scheme", "schemes", "kalia", "kisan", "help", "what", "which", "when",
-            "today", "tomorrow", "about", "tell", "give", "show", "problem", "solution", "advice", "best",
-            "suitable", "cultivate", "plant", "improve", "market", "price", "prices", "nearby", "heavy",
-            "rainfall", "precautions", "season", "next", "yellow", "turning", "apply", "should", "farmer",
-            "farmers", "available", "area", "location", "selected", "during", "take", "from", "with", "that",
-        }
-        tokens = [w for w in re.findall(r"[a-zA-Z\u0B00-\u0B7F]{4,}", q_raw) if w.lower() not in stop]
-        for tok in tokens:
-            clean_tok = re.sub(r"(ଠାରେ|ରେ|କୁ|ର)$", "", tok) if ODIA_UNICODE_RE.search(tok) else tok
-            if len(clean_tok) < 4:
-                continue
-            v_matches = conn.execute(
-                text("""
-                    SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                           v.latitude, v.longitude, gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or
-                    FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE v.village_name_en = :exact OR v.village_name_or = :exact
-                """),
-                {"exact": clean_tok},
-            ).mappings().all()
-            if v_matches:
-                cands = [dict(r) for r in v_matches]
-                blk_hits = [c for c in cands if c["block_name_en"].lower() in low_q or (c["block_name_or"] and c["block_name_or"] in q_raw)]
-                if blk_hits:
-                    cands = blk_hits
-                dist_hits = [c for c in cands if c["district_name_en"].lower() in low_q or (c["district_name_or"] and c["district_name_or"] in q_raw)]
-                if dist_hits:
-                    cands = dist_hits
-                gp_hits = [
-                    c for c in cands
-                    if (c["gp_name_en"].lower() != clean_tok.lower() and c["gp_name_en"].lower() in low_q)
-                    or (c["gp_name_or"] and c["gp_name_or"] != clean_tok and c["gp_name_or"] in q_raw)
-                ]
-                if gp_hits:
-                    return gp_hits[0], gp_hits
-                return cands[0], cands
-
-        # 3. Active UI / Session Village Context
-        if village_id:
-            row = conn.execute(
-                text("""
-                    SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                           v.latitude, v.longitude, gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or
-                    FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE v.village_id = :vid
-                """),
-                {"vid": int(village_id)},
-            ).mappings().first()
-            if row:
-                return dict(row), [dict(row)]
-
-        # 4. Mentioned District name in message
-        districts = conn.execute(text("SELECT district_id, district_name_en, district_name_or FROM districts")).mappings().all()
-        for d in districts:
-            if d["district_name_en"].lower() in low_q or (d["district_name_or"] and d["district_name_or"] in q_raw):
-                row = conn.execute(
-                    text("""
-                        SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                               v.latitude, v.longitude, gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                               b.block_id, b.block_name_en, b.block_name_or,
-                               d.district_id, d.district_name_en, d.district_name_or
-                        FROM villages v
-                        JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                        JOIN blocks b ON gp.block_id = b.block_id
-                        JOIN districts d ON b.district_id = d.district_id
-                        WHERE d.district_id = :did AND v.latitude IS NOT NULL
-                        ORDER BY v.village_id LIMIT 1
-                    """),
-                    {"did": d["district_id"]},
-                ).mappings().first()
-                if row:
-                    return dict(row), [dict(row)]
-
-        # 5. Active UI District Context
-        if district_id:
-            row = conn.execute(
-                text("""
-                    SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code, v.census_code,
-                           v.latitude, v.longitude, gp.gp_id, gp.gp_name_en, gp.gp_name_or,
-                           b.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or
-                    FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE d.district_id = :did AND v.latitude IS NOT NULL
-                    ORDER BY v.village_id LIMIT 1
-                """),
-                {"did": int(district_id)},
-            ).mappings().first()
-            if row:
-                return dict(row), [dict(row)]
+    # 5. Active UI District Context
+    if district_id:
+        row = db["villages"].find_one(
+            {"district_id": int(district_id), "latitude": {"$ne": None}},
+            _VILLAGE_LOC_PROJECTION,
+            sort=[("village_id", ASCENDING)],
+        )
+        if row:
+            return clean_doc(row), [clean_doc(row)]
 
     return None, []
 
 
 def _tool_get_risk_alerts(village_id: int | None, district_id: int | None) -> list[dict]:
-    with engine.connect() as conn:
-        if village_id:
-            rows = conn.execute(
-                text("""
-                    SELECT alert_id, alert_category, severity, title_en, title_or, description_en, description_or
-                    FROM risk_alerts
-                    WHERE village_id = :vid AND status = 'ACTIVE'
-                    ORDER BY FIELD(severity, 'High', 'Medium', 'Low'), alert_date DESC LIMIT 4
-                """),
-                {"vid": int(village_id)},
-            ).mappings().all()
-            if rows:
-                return [dict(r) for r in rows]
-        if district_id:
-            rows = conn.execute(
-                text("""
-                    SELECT ra.alert_id, ra.alert_category, ra.severity, ra.title_en, ra.title_or,
-                           ra.description_en, ra.description_or, v.village_name_en
-                    FROM risk_alerts ra
-                    JOIN villages v ON ra.village_id = v.village_id
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    WHERE b.district_id = :did AND ra.status = 'ACTIVE'
-                    ORDER BY FIELD(ra.severity, 'High', 'Medium', 'Low'), ra.alert_date DESC LIMIT 4
-                """),
-                {"did": int(district_id)},
-            ).mappings().all()
-            return [dict(r) for r in rows]
+    proj = {
+        "_id": 0,
+        "alert_id": 1,
+        "alert_category": 1,
+        "severity": 1,
+        "title_en": 1,
+        "title_or": 1,
+        "description_en": 1,
+        "description_or": 1,
+        "village_name_en": 1,
+    }
+    if village_id:
+        rows = list(
+            db["risk_alerts"]
+            .find({"village_id": int(village_id), "status": "ACTIVE"}, proj)
+            .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
+            .limit(4)
+        )
+        if rows:
+            return [clean_doc(r) for r in rows]
+    if district_id:
+        rows = list(
+            db["risk_alerts"]
+            .find({"district_id": int(district_id), "status": "ACTIVE"}, proj)
+            .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
+            .limit(4)
+        )
+        return [clean_doc(r) for r in rows]
     return []
 
 
@@ -578,22 +553,31 @@ def _synthesize_with_llm(
 def _tool_get_district_top_crops(district_id: int | None) -> list[dict]:
     if not district_id:
         return []
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT c.crop_name_en, c.crop_name_or, ar.crop_season,
-                       ROUND(AVG(ar.yield_tonnes_per_ha), 2) AS avg_yield_t_ha,
-                       ROUND(SUM(ar.cultivated_area_ha), 0) AS total_area_ha
-                FROM agricultural_records ar
-                JOIN crops c ON ar.crop_id = c.crop_id
-                WHERE ar.district_id = :did
-                GROUP BY c.crop_id, ar.crop_season
-                ORDER BY total_area_ha DESC
-                LIMIT 6
-            """),
-            {"did": int(district_id)},
-        ).mappings().all()
-    return [dict(r) for r in rows]
+    pipeline = [
+        {"$match": {"district_id": int(district_id)}},
+        {
+            "$group": {
+                "_id": {"crop_id": "$crop_id", "crop_season": "$crop_season"},
+                "crop_name_en": {"$first": "$crop_name_en"},
+                "crop_name_or": {"$first": "$crop_name_or"},
+                "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
+                "total_area_ha": {"$sum": "$cultivated_area_ha"},
+            }
+        },
+        {"$sort": {"total_area_ha": -1}},
+        {"$limit": 6},
+        {
+            "$project": {
+                "_id": 0,
+                "crop_name_en": 1,
+                "crop_name_or": 1,
+                "crop_season": "$_id.crop_season",
+                "avg_yield_t_ha": {"$round": ["$avg_yield_t_ha", 2]},
+                "total_area_ha": {"$round": ["$total_area_ha", 0]},
+            }
+        },
+    ]
+    return [clean_doc(r) for r in db["agricultural_records"].aggregate(pipeline)]
 
 
 def classify_question_intents(message: str) -> list[str]:
@@ -1097,29 +1081,36 @@ def process_sathi_chat(
     )
     reply_text = llm_reply or fallback_reply
 
-    with engine.begin() as conn:
-        conn.execute(
-            text("""
-                INSERT INTO sathi_conversations (session_id, user_id, village_id, language, sender, message_text, tools_used_json)
-                VALUES (:sid, :uid, :vid, :lang, 'user', :msg, NULL)
-            """),
-            {"sid": session_id[:80], "uid": user_id, "vid": int(village_id) if village_id else None, "lang": lang, "msg": msg_clean},
-        )
-        res = conn.execute(
-            text("""
-                INSERT INTO sathi_conversations (session_id, user_id, village_id, language, sender, message_text, tools_used_json)
-                VALUES (:sid, :uid, :vid, :lang, 'sathi', :msg, :tools)
-            """),
-            {
-                "sid": session_id[:80],
-                "uid": user_id,
-                "vid": int(village_id) if village_id else None,
-                "lang": lang,
-                "msg": reply_text,
-                "tools": json.dumps(tools_called),
-            },
-        )
-        assistant_msg_id = res.lastrowid
+    now_dt = dt.datetime.now()
+    user_msg_id = get_next_sequence("message_id")
+    assistant_msg_id = get_next_sequence("message_id")
+    vid_int = int(village_id) if village_id else None
+    db["sathi_conversations"].insert_many([
+        {
+            "message_id": user_msg_id,
+            "session_id": session_id[:80],
+            "user_id": user_id,
+            "village_id": vid_int,
+            "language": lang,
+            "sender": "user",
+            "message_text": msg_clean,
+            "tools_used_json": None,
+            "feedback_rating": None,
+            "created_at": now_dt,
+        },
+        {
+            "message_id": assistant_msg_id,
+            "session_id": session_id[:80],
+            "user_id": user_id,
+            "village_id": vid_int,
+            "language": lang,
+            "sender": "sathi",
+            "message_text": reply_text,
+            "tools_used_json": tools_called,
+            "feedback_rating": None,
+            "created_at": now_dt,
+        },
+    ])
 
     return {
         "status": "success",

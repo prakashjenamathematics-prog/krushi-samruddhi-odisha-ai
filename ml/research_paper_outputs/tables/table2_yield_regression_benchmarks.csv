@@ -1,0 +1,5 @@
+Model,Val MAE (t/ha),Val RMSE (t/ha),Val R2,Test MAE (t/ha),Test RMSE (t/ha),Test R2,Uncertainty Bounds
+Mean Baseline,5.8463,14.56363,-0.00508,5.6552,13.48605,-0.00479,Point Only
+Ridge Regression,1.12444,3.98593,0.92471,0.96066,2.85417,0.95499,Point Only
+Random Forest,1.10822,4.12167,0.9195,0.8799,2.90975,0.95322,Point Only
+XGBoost,1.11963,4.15578,0.91816,0.9387,3.18936,0.9438,P10-P90 Quantiles

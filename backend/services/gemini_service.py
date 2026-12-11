@@ -5,10 +5,11 @@ import time
 import urllib.request
 from typing import Any
 
-from sqlalchemy import text
+import re
+from pymongo import ASCENDING, DESCENDING
 
 from config import Config
-from database import engine
+from database import db
 from services.weather_service import fetch_village_weather_bundle
 
 _CACHE_LOCK = threading.Lock()
@@ -118,7 +119,7 @@ def _resolve_location_context(
     district_id: int | None = None,
     district_name: str | None = None,
 ) -> dict:
-    """Load authoritative Odisha location hierarchy & top district crops from MySQL."""
+    """Load authoritative Odisha location hierarchy & top district crops from MongoDB Atlas."""
     ctx: dict[str, Any] = {
         "state": "Odisha",
         "country": "India",
@@ -136,89 +137,68 @@ def _resolve_location_context(
         "active_alerts": [],
     }
 
-    with engine.connect() as conn:
-        if village_id:
-            vrow = conn.execute(
-                text("""
-                    SELECT v.village_id, v.village_name_en, v.village_name_or, v.lgd_code,
-                           v.latitude, v.longitude,
-                           gp.gp_name_en, b.block_name_en,
-                           d.district_id, d.district_name_en, d.district_name_or
-                    FROM villages v
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE v.village_id = :vid
-                    LIMIT 1
-                """),
-                {"vid": int(village_id)},
-            ).mappings().first()
-            if vrow:
-                ctx.update({
-                    "village_id": int(vrow["village_id"]),
-                    "village_name_en": vrow["village_name_en"],
-                    "village_name_or": vrow["village_name_or"],
-                    "lgd_code": vrow["lgd_code"],
-                    "latitude": float(vrow["latitude"]) if vrow["latitude"] is not None else None,
-                    "longitude": float(vrow["longitude"]) if vrow["longitude"] is not None else None,
-                    "gp_name_en": vrow["gp_name_en"],
-                    "block_name_en": vrow["block_name_en"],
-                    "district_id": int(vrow["district_id"]),
-                    "district_name_en": vrow["district_name_en"],
-                    "district_name_or": vrow["district_name_or"],
-                })
-        elif district_id or district_name:
-            if district_id:
-                drow = conn.execute(
-                    text("SELECT district_id, district_name_en, district_name_or FROM districts WHERE district_id = :did LIMIT 1"),
-                    {"did": int(district_id)},
-                ).mappings().first()
-            else:
-                drow = conn.execute(
-                    text("SELECT district_id, district_name_en, district_name_or FROM districts WHERE LOWER(district_name_en) = LOWER(:dn) LIMIT 1"),
-                    {"dn": str(district_name).strip()},
-                ).mappings().first()
-            if drow:
-                ctx["district_id"] = int(drow["district_id"])
-                ctx["district_name_en"] = drow["district_name_en"]
-                ctx["district_name_or"] = drow["district_name_or"]
+    if village_id:
+        vrow = db["villages"].find_one({"village_id": int(village_id)}, {"_id": 0, "location": 0})
+        if vrow:
+            ctx.update({
+                "village_id": int(vrow["village_id"]),
+                "village_name_en": vrow.get("village_name_en"),
+                "village_name_or": vrow.get("village_name_or"),
+                "lgd_code": vrow.get("lgd_code"),
+                "latitude": float(vrow["latitude"]) if vrow.get("latitude") is not None else None,
+                "longitude": float(vrow["longitude"]) if vrow.get("longitude") is not None else None,
+                "gp_name_en": vrow.get("gp_name_en"),
+                "block_name_en": vrow.get("block_name_en"),
+                "district_id": int(vrow["district_id"]) if vrow.get("district_id") is not None else None,
+                "district_name_en": vrow.get("district_name_en"),
+                "district_name_or": vrow.get("district_name_or"),
+            })
+    elif district_id or district_name:
+        if district_id:
+            drow = db["districts"].find_one({"district_id": int(district_id)}, {"_id": 0})
+        else:
+            drow = db["districts"].find_one(
+                {"district_name_en": {"$regex": f"^{re.escape(str(district_name).strip())}$", "$options": "i"}},
+                {"_id": 0},
+            )
+        if drow:
+            ctx["district_id"] = int(drow["district_id"])
+            ctx["district_name_en"] = drow["district_name_en"]
+            ctx["district_name_or"] = drow.get("district_name_or")
 
-        if ctx["district_id"]:
-            crows = conn.execute(
-                text("""
-                    SELECT c.crop_name_en, ar.crop_season,
-                           ROUND(AVG(ar.yield_tonnes_per_ha), 2) AS avg_yield
-                    FROM agricultural_records ar
-                    JOIN crops c ON ar.crop_id = c.crop_id
-                    WHERE ar.district_id = :did
-                    GROUP BY c.crop_name_en, ar.crop_season
-                    ORDER BY SUM(ar.cultivated_area_ha) DESC
-                    LIMIT 6
-                """),
-                {"did": ctx["district_id"]},
-            ).mappings().all()
-            ctx["top_crops"] = [
-                f"{r['crop_name_en']} ({r['crop_season']}, avg {r['avg_yield']} t/ha)"
-                for r in crows
-            ]
+    if ctx["district_id"]:
+        crows = list(
+            db["agricultural_records"].aggregate([
+                {"$match": {"district_id": ctx["district_id"]}},
+                {
+                    "$group": {
+                        "_id": {"crop": "$crop_name_en", "season": "$crop_season"},
+                        "avg_yield": {"$avg": "$yield_tonnes_per_ha"},
+                        "total_area": {"$sum": "$cultivated_area_ha"},
+                    }
+                },
+                {"$sort": {"total_area": -1}},
+                {"$limit": 6},
+            ])
+        )
+        ctx["top_crops"] = [
+            f"{r['_id']['crop']} ({r['_id']['season']}, avg {round(float(r['avg_yield'] or 0), 2)} t/ha)"
+            for r in crows
+        ]
 
-            arows = conn.execute(
-                text("""
-                    SELECT ra.alert_category, ra.severity, ra.title_en, ra.description_en
-                    FROM risk_alerts ra
-                    JOIN villages v ON ra.village_id = v.village_id
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    WHERE b.district_id = :did AND ra.status = 'ACTIVE'
-                    ORDER BY FIELD(ra.severity, 'High', 'Medium', 'Low'), ra.alert_date DESC
-                    LIMIT 4
-                """),
-                {"did": ctx["district_id"]},
-            ).mappings().all()
-            ctx["active_alerts"] = [
-                f"[{r['severity']}] {r['alert_category']}: {r['title_en']}"
-                for r in arows
-            ]
+        arows = list(
+            db["risk_alerts"]
+            .find(
+                {"district_id": ctx["district_id"], "status": "ACTIVE"},
+                {"_id": 0, "alert_category": 1, "severity": 1, "title_en": 1, "description_en": 1},
+            )
+            .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
+            .limit(4)
+        )
+        ctx["active_alerts"] = [
+            f"[{r['severity']}] {r['alert_category']}: {r['title_en']}"
+            for r in arows
+        ]
 
     parts = [p for p in [ctx["village_name_en"], ctx["gp_name_en"], ctx["block_name_en"], ctx["district_name_en"], "Odisha, India"] if p]
     ctx["location_label"] = ", ".join(parts)
@@ -323,9 +303,9 @@ def generate_gemini_project_brief(
         f"Date (IST): {time.strftime('%Y-%m-%d')}",
     ]
     if loc["top_crops"]:
-        grounded_lines.append("MySQL District Historical Top Crops: " + "; ".join(loc["top_crops"]))
+        grounded_lines.append("MongoDB Atlas District Historical Top Crops: " + "; ".join(loc["top_crops"]))
     if loc["active_alerts"]:
-        grounded_lines.append("Live Active MySQL Risk Alerts: " + " | ".join(loc["active_alerts"]))
+        grounded_lines.append("Live Active MongoDB Risk Alerts: " + " | ".join(loc["active_alerts"]))
     if weather_snapshot:
         grounded_lines.append("Live Open-Meteo Telemetry: " + json.dumps(weather_snapshot, ensure_ascii=False))
     if extra:

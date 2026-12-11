@@ -1,6 +1,5 @@
 import datetime as dt
 import io
-import json
 import time
 from collections import defaultdict, deque
 from functools import wraps
@@ -9,11 +8,10 @@ import bcrypt
 import jwt
 from flask import g, jsonify, request
 from PIL import Image
-from sqlalchemy import text
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import check_password_hash
 
 from config import Config
-from database import engine
+from database import clean_doc, db, get_next_sequence
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 _RATE_BUCKETS: dict[str, deque] = defaultdict(deque)
@@ -64,23 +62,19 @@ def _extract_bearer_user() -> dict | None:
     if not claims or "user_id" not in claims:
         return None
 
-    with engine.connect() as conn:
-        row = conn.execute(
-            text("""
-                SELECT u.user_id, u.username, u.email, u.full_name, u.full_name_or,
-                       u.phone, u.preferred_language, u.district_id, u.village_id,
-                       u.notifications_enabled, u.is_active, u.last_login_at, u.created_at,
-                       r.role_id, r.role_name, r.role_name_or
-                FROM users u
-                INNER JOIN roles r ON u.role_id = r.role_id
-                WHERE u.user_id = :uid
-            """),
-            {"uid": int(claims["user_id"])},
-        ).mappings().first()
-
-    if not row or not row["is_active"]:
+    doc = db["users"].find_one(
+        {"user_id": int(claims["user_id"])},
+        {"_id": 0, "password_hash": 0},
+    )
+    if not doc or not doc.get("is_active"):
         return None
-    return dict(row)
+    # Backfill role_name if missing on any legacy document
+    if not doc.get("role_name") and doc.get("role_id") is not None:
+        r_doc = db["roles"].find_one({"role_id": int(doc["role_id"])}, {"_id": 0})
+        if r_doc:
+            doc["role_name"] = r_doc.get("role_name")
+            doc["role_name_or"] = r_doc.get("role_name_or")
+    return clean_doc(doc, iso_dates=False)
 
 
 def optional_auth(fn):
@@ -166,28 +160,21 @@ def log_activity(
         uid = actor["user_id"] if actor else None
         uname = actor["username"] if actor else "anonymous"
         ip = request.headers.get("X-Forwarded-For", request.remote_addr or "127.0.0.1").split(",")[0].strip()
-        with engine.begin() as conn:
-            conn.execute(
-                text("""
-                    INSERT INTO user_activity_logs (
-                        user_id, username_snapshot, action_type, module_name,
-                        entity_type, entity_id, ip_address, details_json
-                    )
-                    VALUES (:uid, :uname, :act, :mod, :etype, :eid, :ip, :det)
-                """),
-                {
-                    "uid": uid,
-                    "uname": uname,
-                    "act": action_type[:80],
-                    "mod": module_name[:80],
-                    "etype": entity_type[:80] if entity_type else None,
-                    "eid": str(entity_id)[:80] if entity_id is not None else None,
-                    "ip": ip[:64],
-                    "det": json.dumps(details, ensure_ascii=False) if details else None,
-                },
-            )
+        log_id = get_next_sequence("log_id")
+        db["user_activity_logs"].insert_one({
+            "log_id": log_id,
+            "user_id": uid,
+            "username_snapshot": uname,
+            "action_type": action_type[:80],
+            "module_name": module_name[:80],
+            "entity_type": entity_type[:80] if entity_type else None,
+            "entity_id": str(entity_id)[:80] if entity_id is not None else None,
+            "ip_address": ip[:64],
+            "details_json": details if details else None,
+            "created_at": dt.datetime.now(),
+        })
     except Exception:
-        # Never crash primary business flow if audit log write encounters transient lock
+        # Never crash primary business flow if audit log write encounters transient issue
         pass
 
 

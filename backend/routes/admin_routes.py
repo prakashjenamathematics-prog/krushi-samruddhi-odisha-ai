@@ -1,9 +1,11 @@
-import json
+import datetime as dt
+
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy import text
+from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import DuplicateKeyError
 
 from config import Config
-from database import engine
+from database import clean_doc, db, get_next_sequence, mongo_client
 from project_paths import DATASETS_DIR
 from services.ai_service import get_model_registry_dashboard
 from services.security import hash_password, log_activity, roles_required
@@ -14,27 +16,15 @@ admin_bp = Blueprint("admin_bp", __name__, url_prefix="/api/admin")
 @admin_bp.route("/users", methods=["GET"])
 @roles_required("Administrator")
 def list_users():
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT u.user_id, u.username, u.email, u.full_name, u.full_name_or,
-                       u.phone, u.preferred_language, u.is_active, u.last_login_at, u.created_at,
-                       u.district_id, d.district_name_en,
-                       r.role_id, r.role_name, r.role_name_or
-                FROM users u
-                INNER JOIN roles r ON u.role_id = r.role_id
-                LEFT JOIN districts d ON u.district_id = d.district_id
-                ORDER BY u.user_id ASC
-            """)
-        ).mappings().all()
-
+    rows = list(
+        db["users"]
+        .find({}, {"_id": 0, "password_hash": 0})
+        .sort("user_id", ASCENDING)
+    )
     out = []
     for r in rows:
-        item = dict(r)
-        item["is_active"] = bool(item["is_active"])
-        for k in ("last_login_at", "created_at"):
-            if hasattr(item.get(k), "isoformat"):
-                item[k] = item[k].isoformat()
+        item = clean_doc(r, iso_dates=True)
+        item["is_active"] = bool(item.get("is_active", True))
         out.append(item)
     return jsonify({"status": "success", "count": len(out), "data": out})
 
@@ -59,34 +49,47 @@ def create_user():
             "message": "Valid username (min 3), email, full_name, and password (min 8 chars) are required.",
         }), 400
 
+    role_doc = db["roles"].find_one({"role_id": role_id}, {"_id": 0})
+    if not role_doc:
+        return jsonify({"status": "error", "message": "Invalid role_id."}), 400
+
+    did_val = int(district_id) if district_id else None
+    d_name_en = None
+    if did_val:
+        d_doc = db["districts"].find_one({"district_id": did_val}, {"district_name_en": 1})
+        d_name_en = d_doc.get("district_name_en") if d_doc else None
+
     pw_hash = hash_password(password)
+    now = dt.datetime.now()
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    INSERT INTO users (
-                        role_id, username, email, password_hash, full_name, full_name_or,
-                        phone, preferred_language, district_id, is_active
-                    )
-                    VALUES (:rid, :un, :em, :phash, :fn, :fn_or, :ph, :lang, :did, TRUE)
-                """),
-                {
-                    "rid": role_id,
-                    "un": username[:80],
-                    "em": email[:150],
-                    "phash": pw_hash,
-                    "fn": full_name[:150],
-                    "fn_or": full_name_or[:150] if full_name_or else None,
-                    "ph": phone[:25] if phone else None,
-                    "lang": pref_lang if pref_lang in ("or", "en") else "or",
-                    "did": int(district_id) if district_id else None,
-                },
-            )
-            new_uid = res.lastrowid
+        new_uid = get_next_sequence("user_id")
+        db["users"].insert_one({
+            "user_id": new_uid,
+            "role_id": role_id,
+            "role_name": role_doc.get("role_name"),
+            "role_name_or": role_doc.get("role_name_or"),
+            "username": username[:80],
+            "email": email[:150],
+            "password_hash": pw_hash,
+            "full_name": full_name[:150],
+            "full_name_or": full_name_or[:150] if full_name_or else None,
+            "phone": phone[:25] if phone else None,
+            "preferred_language": pref_lang if pref_lang in ("or", "en") else "or",
+            "district_id": did_val,
+            "district_name_en": d_name_en,
+            "village_id": None,
+            "notifications_enabled": True,
+            "is_active": True,
+            "last_login_at": None,
+            "created_at": now,
+            "updated_at": now,
+        })
         log_activity("ADMIN_CREATE_USER", "ADMIN", "user", new_uid, {"username": username, "role_id": role_id})
         return jsonify({"status": "success", "message": "User created successfully.", "user_id": new_uid}), 201
-    except Exception:
+    except DuplicateKeyError:
         return jsonify({"status": "error", "message": "Username or email already exists."}), 409
+    except Exception:
+        return jsonify({"status": "error", "message": "Unable to create user."}), 400
 
 
 @admin_bp.route("/users/<int:user_id>", methods=["PUT"])
@@ -103,35 +106,42 @@ def edit_user(user_id: int):
 
     if len(full_name) < 2 or "@" not in email:
         return jsonify({"status": "error", "message": "Valid full_name and email are required."}), 400
+    if new_password and len(new_password) < 8:
+        return jsonify({"status": "error", "message": "Password must be at least 8 characters."}), 400
+
+    role_doc = db["roles"].find_one({"role_id": role_id}, {"_id": 0})
+    if not role_doc:
+        return jsonify({"status": "error", "message": "Invalid role_id."}), 400
+
+    did_val = int(district_id) if district_id else None
+    d_name_en = None
+    if did_val:
+        d_doc = db["districts"].find_one({"district_id": did_val}, {"district_name_en": 1})
+        d_name_en = d_doc.get("district_name_en") if d_doc else None
+
+    patch = {
+        "full_name": full_name[:150],
+        "full_name_or": full_name_or[:150] if full_name_or else None,
+        "email": email[:150],
+        "phone": phone[:25] if phone else None,
+        "role_id": role_id,
+        "role_name": role_doc.get("role_name"),
+        "role_name_or": role_doc.get("role_name_or"),
+        "district_id": did_val,
+        "district_name_en": d_name_en,
+        "updated_at": dt.datetime.now(),
+    }
+    if new_password:
+        patch["password_hash"] = hash_password(new_password)
 
     try:
-        with engine.begin() as conn:
-            conn.execute(
-                text("""
-                    UPDATE users
-                    SET full_name = :fn, full_name_or = :fn_or, email = :em,
-                        phone = :ph, role_id = :rid, district_id = :did
-                    WHERE user_id = :uid
-                """),
-                {
-                    "fn": full_name[:150],
-                    "fn_or": full_name_or[:150] if full_name_or else None,
-                    "em": email[:150],
-                    "ph": phone[:25] if phone else None,
-                    "rid": role_id,
-                    "did": int(district_id) if district_id else None,
-                    "uid": user_id,
-                },
-            )
-            if new_password:
-                if len(new_password) < 8:
-                    return jsonify({"status": "error", "message": "Password must be at least 8 characters."}), 400
-                conn.execute(
-                    text("UPDATE users SET password_hash = :ph WHERE user_id = :uid"),
-                    {"ph": hash_password(new_password), "uid": user_id},
-                )
+        res = db["users"].update_one({"user_id": user_id}, {"$set": patch})
+        if res.matched_count == 0:
+            return jsonify({"status": "error", "message": "User not found."}), 404
         log_activity("ADMIN_UPDATE_USER", "ADMIN", "user", user_id, {"role_id": role_id})
         return jsonify({"status": "success", "message": "User updated successfully."})
+    except DuplicateKeyError:
+        return jsonify({"status": "error", "message": "Email already in use."}), 400
     except Exception:
         return jsonify({"status": "error", "message": "Unable to update user."}), 400
 
@@ -144,13 +154,12 @@ def toggle_user_status(user_id: int):
 
     body = request.get_json(silent=True) or {}
     is_active = bool(body.get("is_active", True))
-    with engine.begin() as conn:
-        res = conn.execute(
-            text("UPDATE users SET is_active = :act WHERE user_id = :uid"),
-            {"act": is_active, "uid": user_id},
-        )
-        if res.rowcount == 0:
-            return jsonify({"status": "error", "message": "User not found."}), 404
+    res = db["users"].update_one(
+        {"user_id": user_id},
+        {"$set": {"is_active": is_active, "updated_at": dt.datetime.now()}},
+    )
+    if res.matched_count == 0:
+        return jsonify({"status": "error", "message": "User not found."}), 404
     log_activity("ADMIN_USER_STATUS", "ADMIN", "user", user_id, {"is_active": is_active})
     return jsonify({"status": "success", "message": "Account status updated."})
 
@@ -158,23 +167,16 @@ def toggle_user_status(user_id: int):
 @admin_bp.route("/roles", methods=["GET"])
 @roles_required("Administrator")
 def list_roles():
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT r.role_id, r.role_name, r.role_name_or, r.description, r.permissions_json,
-                       (SELECT COUNT(*) FROM users u WHERE u.role_id = r.role_id) AS user_count
-                FROM roles r ORDER BY r.role_id
-            """)
-        ).mappings().all()
-
+    user_counts = {
+        int(c["_id"]): int(c["cnt"])
+        for c in db["users"].aggregate([{"$group": {"_id": "$role_id", "cnt": {"$sum": 1}}}])
+        if c["_id"] is not None
+    }
+    rows = list(db["roles"].find({}, {"_id": 0}).sort("role_id", ASCENDING))
     out = []
     for r in rows:
-        d = dict(r)
-        if isinstance(d.get("permissions_json"), str):
-            try:
-                d["permissions_json"] = json.loads(d["permissions_json"])
-            except Exception:
-                pass
+        d = clean_doc(r, iso_dates=True)
+        d["user_count"] = user_counts.get(int(d["role_id"]), 0)
         out.append(d)
     return jsonify({"status": "success", "data": out})
 
@@ -185,31 +187,14 @@ def list_audit_logs():
     limit = min(10000, max(10, request.args.get("limit", default=250, type=int)))
     module_filter = (request.args.get("module") or "").strip()
 
-    sql = """
-        SELECT log_id, user_id, username_snapshot, action_type, module_name,
-               entity_type, entity_id, ip_address, details_json, created_at
-        FROM user_activity_logs
-    """
-    params = {"lim": limit}
-    if module_filter:
-        sql += " WHERE module_name = :mod "
-        params["mod"] = module_filter
-    sql += " ORDER BY log_id DESC LIMIT :lim"
-
-    with engine.connect() as conn:
-        rows = conn.execute(text(sql), params).mappings().all()
-
-    out = []
-    for r in rows:
-        item = dict(r)
-        if hasattr(item.get("created_at"), "isoformat"):
-            item["created_at"] = item["created_at"].isoformat()
-        if isinstance(item.get("details_json"), str):
-            try:
-                item["details_json"] = json.loads(item["details_json"])
-            except Exception:
-                pass
-        out.append(item)
+    filt = {"module_name": module_filter} if module_filter else {}
+    rows = list(
+        db["user_activity_logs"]
+        .find(filt, {"_id": 0})
+        .sort("log_id", DESCENDING)
+        .limit(limit)
+    )
+    out = [clean_doc(r, iso_dates=True) for r in rows]
     return jsonify({"status": "success", "count": len(out), "data": out})
 
 
@@ -217,17 +202,21 @@ def list_audit_logs():
 @roles_required("Administrator", "Researcher")
 def system_status():
     gis_shp = DATASETS_DIR / "GIS" / "ODISHA" / "ODISHA.shp"
-    with engine.connect() as conn:
-        db_ver = conn.execute(text("SELECT VERSION() AS ver, DATABASE() AS db")).mappings().first()
+    ver = "8.0"
+    try:
+        info = mongo_client.server_info()
+        ver = str(info.get("version") or "8.0")
+    except Exception:
+        pass
 
     return jsonify({
         "status": "success",
         "data": {
             "database": {
-                "engine": "MySQL",
-                "version": db_ver["ver"] if db_ver else "8.0",
-                "schema": db_ver["db"] if db_ver else Config.MYSQL_DATABASE,
-                "charset": "utf8mb4 (Odia Unicode)",
+                "engine": "MongoDB Atlas",
+                "version": ver,
+                "schema": db.name,
+                "charset": "UTF-8 BSON (Odia Unicode)",
                 "connected": True,
             },
             "weather_provider": {

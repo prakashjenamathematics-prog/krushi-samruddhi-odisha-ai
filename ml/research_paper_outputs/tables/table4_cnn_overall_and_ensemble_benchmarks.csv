@@ -1,0 +1,5 @@
+Model / Strategy,Top-1 Acc (%),Top-3 Acc (%),Macro Prec (%),Macro Rec (%),Macro F1 (%),CPU Latency (ms),Size (MB)
+EfficientNet-B0 (timm),83.1,96.78,84.86,83.2,82.89,40.806,15.806
+MobileNetV3-Large (timm),83.3,94.37,85.37,83.23,83.24,26.613,16.463
+Dual-CNN Soft-Voting Ensemble,86.12,96.38,88.08,86.2,86.05,67.42,32.27
+Dual-CNN Consensus Subset (82.3% cov.),92.67,,,,90.16,67.42,32.27

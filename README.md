@@ -1,57 +1,126 @@
+---
+title: Krushi Samruddhi Odisha AI
+emoji: 🌾
+colorFrom: green
+colorTo: red
+sdk: docker
+app_port: 7860
+short_description: Village-level Odia/English Smart Agriculture GIS, ML, RL & DL Platform powered by MongoDB Atlas
+---
+
 # Krushi Samruddhi Odisha AI (`କୃଷି ସମୃଦ୍ଧି ଓଡ଼ିଶା AI`)
 
-**Village-Level Agricultural Decision Support System Using GIS, Machine Learning, Reinforcement Learning, and Deep Learning**  
-*MCA Major Project — Focused on Odisha, India (30 Districts, 318 Blocks, 7,283 Gram Panchayats, 49,413 Villages)*
+**Village-Level Bilingual Agricultural Decision Support System Using MongoDB Atlas, Survey of India GIS, Quantile XGBoost, Simulation-Based RL, and Consensus Dual-CNN Leaf Screening**
+
+> **MCA Major Project** — Department of Master of Computer Applications, School of Information Science, Presidency University, Bengaluru  
+> **Author:** Prakash Jena (`20252MCA0019`) | **Project Guide:** Mr. Suhel Khan (Assistant Professor)  
+> **Coverage:** All **30 Districts**, **318 Blocks**, **7,283 Gram Panchayats**, and **49,413 Villages** of Odisha, India
 
 ---
 
-## Key Capabilities
+## Key Capabilities & Verified Benchmarks
 
-1. **4-Tier Odisha Administrative & Village Intelligence:** Complete bilingual (`ଓଡ଼ିଆ` + `English`) explorer across 30 districts, 318 blocks, 7,283 Gram Panchayats, and 49,413 villages with separate verified LGD codes and 49,250 Census 2011 codes.
-2. **Survey of India Interactive `EPSG:4326` GIS:** Dissolved 30-district GeoJSON boundaries and $O(1)$-indexed LGD village polygons (`53,025` Survey of India polygons, `48,749` WGS84 village centroids).
-3. **Live Weather & Agro-Meteorological Risk Engine:** Real-time Open-Meteo current & 7-day village forecasts + NASA POWER historical agroclimatology + MySQL TTL caching + graceful offline fallback + IMD/OUAT weather-risk rules.
-4. **XGBoost Crop-Yield Estimator:** Trained on `13,517` audited Odisha DES APY + NASA POWER district-season records (`Test R² = 0.9438`, `MAE = 0.9387 t/ha`) with calibrated 80% quantile prediction intervals (`P10–P90`).
-5. **Simulation-Based RL Agricultural Resource Policy:** 9D-state, 8-action FAO-56 inspired Gymnasium MDP benchmarked across `PPO`, `DQN`, and `A2C` (`Champion DQN Mean Reward = 9.4852`, reducing heavy-rain nitrate leaching by 42% vs calendar baseline).
-6. **Dual-CNN Plant Disease Detection + Grad-CAM:** Side-by-side **EfficientNet-B0** (`Test Acc = 83.10%`) and **MobileNetV3-Large** (`Test Acc = 83.30%`, `26.6 ms` latency) across **50 canonical `Crop | Disease` classes** (15 crops including 6 Rice diseases) with live Grad-CAM saliency overlays.
-7. **SATHI (`ଆପଣଙ୍କ ସ୍ମାର୍ଟ କୃଷି ସାଥୀ`):** Context-aware, Odia-first conversational AI assistant integrated with live village weather, database records, risk alerts, yield, and RL tools.
-8. **12 Localized Screens, RBAC & Multi-Format Exports:** Role-based access (`Administrator`, `Agricultural Officer`, `Researcher`, `Farmer`), full `react-i18next` Odia/English localization (`Noto Sans Oriya`), and `CSV` / `Excel (.xlsx)` / `PDF` report downloads.
+1. **Cloud-Native MongoDB Atlas Persistence (`MongoDB 8.0` on `AWS ap-south-1` Mumbai):**
+   - Migrated all **18 normalized domain collections (`64,579+` documents)** plus atomic sequence `counters` into MongoDB Atlas (`krushi_samruddhi_odisha`, ~26 MB compressed storage, **71 production indexes**).
+   - Uses the **Extended Reference Pattern** (eliminating 4-way relational joins on village/block/GP/district queries) and a native **`2dsphere` GeoJSON index** across **48,749 WGS84 georeferenced Odisha villages** for instant `$geoNear` GPS snapping.
+2. **4-Tier Bilingual Administrative Explorer (`ଓଡ଼ିଆ` + `English`):**
+   - Complete drilldown across **30 Districts**, **318 Blocks**, **7,283 Gram Panchayats**, and **49,413 Villages** with verified LGD codes and **49,250 Census 2011 codes** (`100%` Odia/English `react-i18next` key parity).
+3. **Survey of India Interactive `EPSG:4326` GIS:**
+   - Dissolved 30-district GeoJSON boundaries + O(1) LGD-indexed village polygons (**53,025 Survey of India polygons**), vectorized `pyproj` reprojection, and Shapely geometry validation.
+4. **Live Weather & Agro-Meteorological Risk Engine:**
+   - Real-time Open-Meteo current & 7-day village forecasts (including `0 cm` soil temperature and topsoil moisture), MongoDB Atlas 60-minute TTL caching, ISRIC SoilGrids v2 spatial topsoil lookup, and IMD/OUAT weather-risk advisory rules.
+5. **Chronological Quantile Crop-Yield Forecasting (`XGBoost`):**
+   - Trained on **13,517 audited Odisha DES APY (1997–2015) + NASA POWER** rows under strict temporal validation (Train `<=2011`, Val `2012–2013`, Test `2014–2015`):
+   - **Test `R² = 0.9438`**, **Test `MAE = 0.9387 t/ha`**, **Rice `MAE = 0.6132 t/ha`**, CPU latency `0.044 ms`/sample, with calibrated `P10–P90` quantile harvest ranges.
+6. **Simulation-Based RL Resource Scheduling (`DQN`, `PPO`, `A2C`):**
+   - 9-state, 8-action FAO-56 crop-water-nutrient Gymnasium simulator evaluated over **240 unseen episodes** (`3 seeds × 80`).
+   - **Champion DQN** achieves mean reward **`9.50`** vs **`1.65`** Fixed Calendar (Welch's `t = 11.84`, `p = 1.66 × 10⁻²⁸`), yield index `0.890`, and a **`38.5%` reduction in simulated nitrate leaching** (labeled transparently as `SIMULATION-BASED RL MODEL`).
+7. **OOD-Gated Consensus Dual-CNN Leaf Pathology + Grad-CAM:**
+   - Parallel **EfficientNet-B0** (`83.10%` Top-1, `40.8 ms` CPU) and **MobileNetV3-Large** (`83.30%` Top-1, `26.6 ms` CPU) across **50 canonical `Crop | Disease` classes** (15 crops including 6 Odisha Rice diseases).
+   - **Soft-Voting Ensemble:** `86.12%` Top-1 (`+2.82 pp`), `96.38%` Top-3.
+   - **Consensus Reliability Gate:** `92.67%` accuracy when both CNNs agree (`82.3%` of leaves) vs `55.68%` on disagreements (`+37.0 pp` separation), paired with spatial **Grad-CAM** overlays and an offline **Stage 0 foliar OOD filter** (`100.0%` real-leaf recall).
+8. **SATHI (`ଆପଣଙ୍କ ସ୍ମାର୍ଟ କୃଷି ସାଥୀ`) Bilingual Assistant & Governance:**
+   - Context-aware Odia/English chat grounded in live weather, village GIS, SoilGrids, risk alerts, yield, and RL tools (with optional Gemini Flash synthesis and offline fallback).
+   - 4-role RBAC (`Administrator`, `Agricultural Officer`, `Researcher`, `Farmer`), PBKDF2-SHA256 + HS256 JWT auth, activity audit logs, farmer inquiry management, and `CSV` / `Excel (.xlsx)` / `PDF` report exports.
 
 ---
 
-## Quick Start
+## Technology Stack
 
-```powershell
-# Terminal 1 — Backend API (Port 5000)
-cd PROJECT\backend
-.\venv\Scripts\python.exe app.py
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React 19, Vite 8, Leaflet (`EPSG:4326`), Recharts, `react-i18next` (`Noto Sans Oriya`), Axios |
+| **Backend API** | Python 3.11, Flask (14 Blueprints), Gunicorn, PBKDF2-SHA256 + HS256 JWT RBAC, ReportLab / OpenPyXL |
+| **Database** | **MongoDB Atlas (`MongoDB 8.0`)**, `pymongo`, `dnspython`, `certifi`, Extended Reference Schema, `2dsphere` GIS Index |
+| **AI / ML / RL / DL** | XGBoost + Quantile Regression, Stable-Baselines3 (`DQN`/`PPO`/`A2C`) + Gymnasium, PyTorch + `timm` (EfficientNet-B0 & MobileNetV3-Large) + Grad-CAM |
+| **Geospatial & Live Data** | Survey of India `ODISHA.shp` (`pyshp`, `pyproj`, `shapely`), Open-Meteo Forecast API, ISRIC SoilGrids v2.0, Optional Google Gemini API |
+| **Container & Cloud** | Multi-stage `Dockerfile` (Node 20 + Python 3.11, Port `7860`) ready for **Hugging Face Spaces (16 GB RAM Free)** |
 
-# Terminal 2 — React/Vite Frontend (Port 5173)
-cd PROJECT\frontend
-npm.cmd run frontend
+---
+
+## Local Setup & Quick Start
+
+### 1. Configure Environment Variables
+Copy `backend/.env.example` to `backend/.env` and provide your **MongoDB Atlas** connection string (never commit `.env`):
+
+```env
+MONGODB_URI=mongodb+srv://<db_user>:<db_password>@<cluster>.mongodb.net/?retryWrites=true&w=majority&appName=KrushiSamruddhiOdisha
+MONGODB_DB_NAME=krushi_samruddhi_odisha
+JWT_SECRET_KEY=replace-with-a-long-random-secret
+GEMINI_API_KEY=optional-google-gemini-api-key
 ```
 
-## Documentation Index (`PROJECT/docs/`)
-- [PROJECT_AUDIT.md](PROJECT_AUDIT.md) — Complete Pre-Implementation Code, DB, GIS & Dataset Audit
-- [docs/PRD.md](docs/PRD.md) — Product Requirements Document
-- [docs/TRD.md](docs/TRD.md) — Technical Requirements Document
-- [docs/SDD.md](docs/SDD.md) — Software Design Document
-- [docs/ERD.md](docs/ERD.md) — Entity Relationship Diagram
-- [docs/DFD.md](docs/DFD.md) — Data Flow Diagrams (Level 0 & Level 1)
-- [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) — System & GIS Architecture Diagrams
-- [docs/SYSTEM_FLOWCHART.md](docs/SYSTEM_FLOWCHART.md) — 13 Module Flowcharts
-- [docs/DATABASE_DOCUMENTATION.md](docs/DATABASE_DOCUMENTATION.md) — MySQL 8.0 Schema & Integrity Guide
-- [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) — Complete REST API Reference
-- [docs/GIS_DOCUMENTATION.md](docs/GIS_DOCUMENTATION.md) — Survey of India GIS Engineering
-- [docs/WEATHER_DOCUMENTATION.md](docs/WEATHER_DOCUMENTATION.md) — Open-Meteo, Caching & Agro-Weather Rules
-- [docs/DATASET_DOCUMENTATION.md](docs/DATASET_DOCUMENTATION.md) — Dataset Sources, Audits & Licenses
-- [docs/ML_METHODOLOGY.md](docs/ML_METHODOLOGY.md) — XGBoost Crop-Yield Methodology
-- [docs/RL_METHODOLOGY.md](docs/RL_METHODOLOGY.md) — Reinforcement Learning MDP Methodology
-- [docs/DEEP_LEARNING_METHODOLOGY.md](docs/DEEP_LEARNING_METHODOLOGY.md) — EfficientNet-B0, MobileNetV3 & Grad-CAM
-- [docs/MODEL_EVALUATION_REPORT.md](docs/MODEL_EVALUATION_REPORT.md) — Consolidated Empirical Benchmarks
-- [docs/SATHI_CHATBOT_DOCUMENTATION.md](docs/SATHI_CHATBOT_DOCUMENTATION.md) — SATHI Odia Assistant Design
-- [docs/ODIA_LOCALIZATION_DOCUMENTATION.md](docs/ODIA_LOCALIZATION_DOCUMENTATION.md) — Odia Unicode & `i18next` Guide
-- [docs/SECURITY_DOCUMENTATION.md](docs/SECURITY_DOCUMENTATION.md) — Authentication, RBAC & Upload Hardening
-- [docs/TESTING_REPORT.md](docs/TESTING_REPORT.md) — Executed Verification & Test Results
-- [docs/INSTALLATION_GUIDE.md](docs/INSTALLATION_GUIDE.md) — Local Setup & Troubleshooting
-- [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) — Production Deployment Architecture
-- [docs/FINAL_PROJECT_REPORT.md](docs/FINAL_PROJECT_REPORT.md) — Comprehensive 32-Section MCA Major Project Report
+### 2. Install & Run Backend + Frontend
+
+```powershell
+# Backend Setup & API (Port 5000)
+cd PROJECT\backend
+python -m venv venv
+.\venv\Scripts\pip install -r requirements.txt
+.\venv\Scripts\python.exe app.py
+
+# Terminal 2 — React / Vite Frontend (Port 5173)
+cd PROJECT\frontend
+npm.cmd install
+npm.cmd run dev
+```
+
+*(If migrating an existing local MySQL 8.0 dump into MongoDB Atlas, run `.\backend\venv\Scripts\python.exe database\migrate_mysql_to_mongodb.py` from `PROJECT/`.)*
+
+### 3. Run Automated End-to-End Verification (`11/11` Passing on Atlas)
+
+```powershell
+cd PROJECT
+.\backend\venv\Scripts\python.exe -m pytest -v backend\tests\test_complete_system.py
+```
+
+Verified live against MongoDB Atlas `Cluster0`:
+- `11/11` tests passing (health, Atlas ping, 49,413-village & GIS integrity, JWT/RBAC, 409 FK protection, Survey of India boundary polygons, live weather + Atlas cache, XGBoost + DQN RL, Dual-CNN + Grad-CAM, Odia/English SATHI tools, CSV/XLSX/PDF exports, and 100% Odia/English i18n parity).
+- Native `$geoNear` `2dsphere` nearest-village query and farmer inquiry CRUD verified live on Atlas.
+
+---
+
+## Free 24×7 Cloud Deployment (MongoDB Atlas + Hugging Face Spaces)
+
+Because this application runs **PyTorch Dual-CNN + XGBoost + Stable-Baselines3 + Flask + React SPA**, static hosts like GitHub Pages cannot execute the AI backend. The repository includes a production multi-stage [`Dockerfile`](Dockerfile) pre-configured for **Hugging Face Spaces (Docker SDK — Free 2 vCPU / 16 GB RAM, Port `7860`)** paired with **MongoDB Atlas Free M0**:
+
+1. Create a **Docker (Blank)** Space on [Hugging Face Spaces](https://huggingface.co/new-space) (`CPU basic · 16 GB RAM · Free`).
+2. Under **Space Settings → Variables and secrets**, add:
+   - `MONGODB_URI` (your MongoDB Atlas SRV URI)
+   - `MONGODB_DB_NAME` = `krushi_samruddhi_odisha`
+   - `JWT_SECRET_KEY` (48+ random characters)
+   - `GEMINI_API_KEY` *(optional)*
+3. Push this repository (`PROJECT/`) to your Space remote. See [`docs/FREE_CLOUD_DEPLOYMENT_STEPS.md`](docs/FREE_CLOUD_DEPLOYMENT_STEPS.md) for exact one-command instructions.
+
+---
+
+## Research Deliverables & Documentation Index (`docs/`)
+
+- [`docs/FREE_CLOUD_DEPLOYMENT_STEPS.md`](docs/FREE_CLOUD_DEPLOYMENT_STEPS.md) — MongoDB Atlas + Hugging Face Spaces Deployment Guide
+- [`docs/Krushi_Samruddhi_Odisha_AI_Project_Report.pdf`](docs/Krushi_Samruddhi_Odisha_AI_Project_Report.pdf) — Complete MCA Major Project Report (`.pdf` & `.docx`)
+- [`docs/Krushi_Samruddhi_Odisha_AI_Final_Review_PPT.pptx`](docs/Krushi_Samruddhi_Odisha_AI_Final_Review_PPT.pptx) — 6-Slide Final Review Presentation (`.pptx` & `.pdf`)
+- [`docs/Krushi_Samruddhi_Odisha_AI_IEEE_Paper_Overleaf.zip`](docs/Krushi_Samruddhi_Odisha_AI_IEEE_Paper_Overleaf.zip) — 6-Page Overleaf-Ready IEEE Conference Paper & Figures
+- [`ml/Krushi_Samruddhi_Odisha_AI_Research_Experiments.ipynb`](ml/Krushi_Samruddhi_Odisha_AI_Research_Experiments.ipynb) — Reproducible Unified Research Experiments Notebook
+- [`docs/PRD.md`](docs/PRD.md) | [`docs/TRD.md`](docs/TRD.md) | [`docs/SDD.md`](docs/SDD.md) | [`docs/SYSTEM_ARCHITECTURE.md`](docs/SYSTEM_ARCHITECTURE.md)
+- [`docs/API_DOCUMENTATION.md`](docs/API_DOCUMENTATION.md) | [`docs/GIS_DOCUMENTATION.md`](docs/GIS_DOCUMENTATION.md) | [`docs/SECURITY_DOCUMENTATION.md`](docs/SECURITY_DOCUMENTATION.md)
+- [`docs/ML_METHODOLOGY.md`](docs/ML_METHODOLOGY.md) | [`docs/RL_METHODOLOGY.md`](docs/RL_METHODOLOGY.md) | [`docs/DEEP_LEARNING_METHODOLOGY.md`](docs/DEEP_LEARNING_METHODOLOGY.md) | [`docs/MODEL_EVALUATION_REPORT.md`](docs/MODEL_EVALUATION_REPORT.md)

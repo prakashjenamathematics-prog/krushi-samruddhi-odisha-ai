@@ -1,9 +1,9 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
-from sqlalchemy import text
 
 from config import Config
-from database import engine
+from database import db, mongo_client
+from project_paths import FRONTEND_DIST_DIR
 
 from routes.admin_routes import admin_bp
 from routes.ai_routes import ai_bp
@@ -43,7 +43,8 @@ def create_app() -> Flask:
     @flask_app.after_request
     def apply_security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        if not Config.ALLOW_IFRAME_EMBED:
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         return response
 
@@ -65,6 +66,8 @@ def create_app() -> Flask:
 
     @flask_app.route("/", methods=["GET"])
     def home():
+        if Config.SERVE_FRONTEND and (FRONTEND_DIST_DIR / "index.html").is_file():
+            return send_from_directory(str(FRONTEND_DIST_DIR), "index.html")
         return jsonify({
             "status": "success",
             "message": "Krushi Samruddhi Odisha AI Backend is running",
@@ -82,20 +85,37 @@ def create_app() -> Flask:
     @flask_app.route("/api/database-test", methods=["GET"])
     def database_test():
         try:
-            with engine.connect() as connection:
-                result = connection.execute(text("SELECT DATABASE() AS database_name"))
-                row = result.mappings().first()
+            mongo_client.admin.command("ping")
             return jsonify({
                 "status": "success",
-                "message": "MySQL database connection successful",
-                "database": row["database_name"] if row else None,
+                "message": "MongoDB Atlas database connection successful",
+                "engine": "MongoDB Atlas",
+                "database": db.name,
             })
         except Exception:
-            flask_app.logger.exception("MySQL database connection failed")
+            flask_app.logger.exception("MongoDB Atlas database connection failed")
             return jsonify({
                 "status": "error",
-                "message": "MySQL database connection failed. Check backend configuration.",
+                "message": "MongoDB Atlas database connection failed. Check MONGODB_URI configuration.",
             }), 500
+
+    @flask_app.route("/<path:asset_path>", methods=["GET"])
+    def serve_spa_or_asset(asset_path: str):
+        if asset_path.startswith("api/") or asset_path == "api":
+            return jsonify({
+                "status": "error",
+                "message": "Requested API endpoint does not exist.",
+            }), 404
+        if Config.SERVE_FRONTEND and (FRONTEND_DIST_DIR / "index.html").is_file():
+            candidate = (FRONTEND_DIST_DIR / asset_path).resolve()
+            dist_root = FRONTEND_DIST_DIR.resolve()
+            if str(candidate).startswith(str(dist_root)) and candidate.is_file():
+                return send_from_directory(str(FRONTEND_DIST_DIR), asset_path)
+            return send_from_directory(str(FRONTEND_DIST_DIR), "index.html")
+        return jsonify({
+            "status": "error",
+            "message": "Requested API endpoint does not exist.",
+        }), 404
 
     @flask_app.errorhandler(413)
     def request_entity_too_large(_err):
@@ -106,6 +126,12 @@ def create_app() -> Flask:
 
     @flask_app.errorhandler(404)
     def endpoint_not_found(_err):
+        if (
+            Config.SERVE_FRONTEND
+            and not request.path.startswith("/api")
+            and (FRONTEND_DIST_DIR / "index.html").is_file()
+        ):
+            return send_from_directory(str(FRONTEND_DIST_DIR), "index.html")
         return jsonify({
             "status": "error",
             "message": "Requested API endpoint does not exist.",

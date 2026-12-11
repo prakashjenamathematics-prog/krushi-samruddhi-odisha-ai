@@ -572,11 +572,11 @@ export default function AdministrationPage() {
             <div className="ks-card-header"><h3>Database & Spatial Infrastructure</h3></div>
             <div className="ks-kv-list">
               <div className="ks-kv-item">
-                <span>MySQL Version</span>
-                <strong>{sysStatus.database?.version}</strong>
+                <span>Database Engine</span>
+                <strong>{sysStatus.database?.engine || "MongoDB Atlas"} ({sysStatus.database?.version})</strong>
               </div>
               <div className="ks-kv-item">
-                <span>Active Schema</span>
+                <span>Active Database</span>
                 <strong>{sysStatus.database?.schema}</strong>
               </div>
               <div className="ks-kv-item">

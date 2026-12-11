@@ -1,7 +1,10 @@
-from flask import Blueprint, jsonify, request
-from sqlalchemy import text
+import datetime as dt
 
-from database import engine
+from flask import Blueprint, jsonify, request
+from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError
+
+from database import clean_doc, db, get_next_sequence, regex_contains
 from services.security import log_activity, roles_required
 
 gp_bp = Blueprint("gp_bp", __name__, url_prefix="/api")
@@ -17,80 +20,84 @@ def get_gram_panchayats():
         per_page = min(10000, max(10, request.args.get("per_page", default=50, type=int)))
         offset = (page - 1) * per_page
 
-        where = " WHERE 1=1 "
-        params = {}
+        filt: dict = {}
         if district_id:
-            where += " AND b.district_id = :did"
-            params["did"] = district_id
+            filt["district_id"] = district_id
         if block_id:
-            where += " AND gp.block_id = :bid"
-            params["bid"] = block_id
+            filt["block_id"] = block_id
         if q_str:
-            where += " AND (gp.gp_name_en LIKE :q OR gp.gp_name_or LIKE :q OR gp.lgd_gp_code LIKE :q)"
-            params["q"] = f"%{q_str}%"
+            rx = regex_contains(q_str)
+            filt["$or"] = [{"gp_name_en": rx}, {"gp_name_or": rx}, {"lgd_gp_code": rx}]
 
-        with engine.connect() as conn:
-            total = conn.execute(
-                text(f"""
-                    SELECT COUNT(*)
-                    FROM gram_panchayats gp
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    {where}
-                """),
-                params,
-            ).scalar()
+        total = db["gram_panchayats"].count_documents(filt)
+        rows = list(
+            db["gram_panchayats"]
+            .find(filt, {"_id": 0})
+            .sort([("district_name_en", ASCENDING), ("block_name_en", ASCENDING), ("gp_name_en", ASCENDING)])
+            .skip(offset)
+            .limit(per_page)
+        )
 
-            rows = conn.execute(
-                text(f"""
-                    SELECT gp.gp_id, gp.block_id, b.block_name_en, b.block_name_or,
-                           d.district_id, d.district_name_en, d.district_name_or,
-                           gp.gp_name_en, gp.gp_name_or, gp.lgd_gp_code,
-                           (SELECT COUNT(*) FROM villages v WHERE v.gp_id = gp.gp_id) AS village_count
-                    FROM gram_panchayats gp
-                    INNER JOIN blocks b ON gp.block_id = b.block_id
-                    INNER JOIN districts d ON b.district_id = d.district_id
-                    {where}
-                    ORDER BY d.district_name_en, b.block_name_en, gp.gp_name_en
-                    LIMIT :lim OFFSET :off
-                """),
-                {**params, "lim": per_page, "off": offset},
-            ).mappings().all()
+        gp_ids = [int(r["gp_id"]) for r in rows]
+        v_counts = {}
+        if gp_ids:
+            v_counts = {
+                int(c["_id"]): int(c["cnt"])
+                for c in db["villages"].aggregate([
+                    {"$match": {"gp_id": {"$in": gp_ids}}},
+                    {"$group": {"_id": "$gp_id", "cnt": {"$sum": 1}}},
+                ])
+                if c["_id"] is not None
+            }
+
+        data = []
+        for r in rows:
+            item = clean_doc(r, iso_dates=True)
+            item["village_count"] = v_counts.get(int(item["gp_id"]), 0)
+            data.append(item)
 
         return jsonify({
             "status": "success",
-            "total": int(total or 0),
+            "total": int(total),
             "page": page,
             "per_page": per_page,
-            "count": len(rows),
-            "data": [dict(r) for r in rows],
+            "count": len(data),
+            "data": data,
         })
     except Exception:
         return jsonify({"status": "error", "message": "Failed to fetch Gram Panchayats."}), 500
 
 
-# Preserved existing endpoint
 @gp_bp.route("/gps/block/<int:block_id>", methods=["GET"])
 def get_gps_by_block(block_id: int):
     try:
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text("""
-                    SELECT gp.gp_id, gp.block_id, gp.gp_name_en, gp.gp_name_or, gp.lgd_gp_code,
-                           COUNT(v.village_id) AS village_count
-                    FROM gram_panchayats gp
-                    LEFT JOIN villages v ON v.gp_id = gp.gp_id
-                    WHERE gp.block_id = :block_id
-                    GROUP BY gp.gp_id
-                    HAVING COUNT(v.village_id) > 0
-                    ORDER BY gp.gp_name_en
-                """),
-                {"block_id": block_id},
-            ).mappings().all()
+        v_counts = {
+            int(c["_id"]): int(c["cnt"])
+            for c in db["villages"].aggregate([
+                {"$match": {"block_id": block_id}},
+                {"$group": {"_id": "$gp_id", "cnt": {"$sum": 1}}},
+            ])
+            if c["_id"] is not None
+        }
+
+        rows = list(
+            db["gram_panchayats"]
+            .find({"block_id": block_id}, {"_id": 0})
+            .sort("gp_name_en", ASCENDING)
+        )
+        data = []
+        for r in rows:
+            vc = v_counts.get(int(r["gp_id"]), 0)
+            if vc > 0:
+                item = clean_doc(r, iso_dates=True)
+                item["village_count"] = vc
+                data.append(item)
+
         return jsonify({
             "status": "success",
             "block_id": block_id,
-            "count": len(rows),
-            "data": [dict(r) for r in rows],
+            "count": len(data),
+            "data": data,
         })
     except Exception:
         return jsonify({"status": "error", "message": "Failed to fetch Gram Panchayats."}), 500
@@ -108,20 +115,32 @@ def create_gp():
     if not block_id or len(name_en) < 2:
         return jsonify({"status": "error", "message": "block_id and gp_name_en are required."}), 400
 
+    bid = int(block_id)
+    b_doc = db["blocks"].find_one({"block_id": bid}, {"_id": 0})
+    if not b_doc:
+        return jsonify({"status": "error", "message": "Invalid block_id."}), 400
+
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    INSERT INTO gram_panchayats (block_id, gp_name_en, gp_name_or, lgd_gp_code)
-                    VALUES (:bid, :en, :or_n, :lgd)
-                """),
-                {"bid": int(block_id), "en": name_en[:150], "or_n": name_or[:150] if name_or else None, "lgd": lgd[:20] if lgd else None},
-            )
-            new_id = res.lastrowid
+        new_id = get_next_sequence("gp_id")
+        db["gram_panchayats"].insert_one({
+            "gp_id": new_id,
+            "block_id": bid,
+            "block_name_en": b_doc.get("block_name_en"),
+            "block_name_or": b_doc.get("block_name_or"),
+            "district_id": b_doc.get("district_id"),
+            "district_name_en": b_doc.get("district_name_en"),
+            "district_name_or": b_doc.get("district_name_or"),
+            "gp_name_en": name_en[:150],
+            "gp_name_or": name_or[:150] if name_or else None,
+            "lgd_gp_code": lgd[:20] if lgd else None,
+            "created_at": dt.datetime.now(),
+        })
         log_activity("CREATE_GP", "ADMINISTRATIVE", "gram_panchayat", new_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "Gram Panchayat created.", "gp_id": new_id}), 201
+    except DuplicateKeyError:
+        return jsonify({"status": "error", "message": "Duplicate Gram Panchayat in block."}), 400
     except Exception:
-        return jsonify({"status": "error", "message": "Duplicate Gram Panchayat in block or invalid block_id."}), 400
+        return jsonify({"status": "error", "message": "Unable to create Gram Panchayat."}), 400
 
 
 @gp_bp.route("/gram-panchayats/<int:gp_id>", methods=["PUT"])
@@ -136,20 +155,51 @@ def update_gp(gp_id: int):
     if not block_id or len(name_en) < 2:
         return jsonify({"status": "error", "message": "block_id and gp_name_en are required."}), 400
 
+    bid = int(block_id)
+    b_doc = db["blocks"].find_one({"block_id": bid}, {"_id": 0})
+    if not b_doc:
+        return jsonify({"status": "error", "message": "Invalid block_id."}), 400
+
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    UPDATE gram_panchayats
-                    SET block_id = :bid, gp_name_en = :en, gp_name_or = :or_n, lgd_gp_code = :lgd
-                    WHERE gp_id = :gid
-                """),
-                {"bid": int(block_id), "en": name_en[:150], "or_n": name_or[:150] if name_or else None, "lgd": lgd[:20] if lgd else None, "gid": gp_id},
-            )
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "Gram Panchayat not found."}), 404
+        res = db["gram_panchayats"].update_one(
+            {"gp_id": gp_id},
+            {
+                "$set": {
+                    "block_id": bid,
+                    "block_name_en": b_doc.get("block_name_en"),
+                    "block_name_or": b_doc.get("block_name_or"),
+                    "district_id": b_doc.get("district_id"),
+                    "district_name_en": b_doc.get("district_name_en"),
+                    "district_name_or": b_doc.get("district_name_or"),
+                    "gp_name_en": name_en[:150],
+                    "gp_name_or": name_or[:150] if name_or else None,
+                    "lgd_gp_code": lgd[:20] if lgd else None,
+                }
+            },
+        )
+        if res.matched_count == 0:
+            return jsonify({"status": "error", "message": "Gram Panchayat not found."}), 404
+
+        db["villages"].update_many(
+            {"gp_id": gp_id},
+            {
+                "$set": {
+                    "gp_name_en": name_en[:150],
+                    "gp_name_or": name_or[:150] if name_or else None,
+                    "block_id": bid,
+                    "block_name_en": b_doc.get("block_name_en"),
+                    "block_name_or": b_doc.get("block_name_or"),
+                    "district_id": b_doc.get("district_id"),
+                    "district_name_en": b_doc.get("district_name_en"),
+                    "district_name_or": b_doc.get("district_name_or"),
+                }
+            },
+        )
+
         log_activity("UPDATE_GP", "ADMINISTRATIVE", "gram_panchayat", gp_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "Gram Panchayat updated."})
+    except DuplicateKeyError:
+        return jsonify({"status": "error", "message": "Duplicate Gram Panchayat in block."}), 400
     except Exception:
         return jsonify({"status": "error", "message": "Unable to update Gram Panchayat."}), 400
 
@@ -158,13 +208,12 @@ def update_gp(gp_id: int):
 @roles_required("Administrator")
 def delete_gp(gp_id: int):
     try:
-        with engine.begin() as conn:
-            cnt = conn.execute(text("SELECT COUNT(*) FROM villages WHERE gp_id = :gid"), {"gid": gp_id}).scalar()
-            if cnt and int(cnt) > 0:
-                return jsonify({"status": "error", "message": "Cannot delete Gram Panchayat with existing villages."}), 409
-            res = conn.execute(text("DELETE FROM gram_panchayats WHERE gp_id = :gid"), {"gid": gp_id})
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "Gram Panchayat not found."}), 404
+        cnt = db["villages"].count_documents({"gp_id": gp_id}, limit=1)
+        if cnt > 0:
+            return jsonify({"status": "error", "message": "Cannot delete Gram Panchayat with existing villages."}), 409
+        res = db["gram_panchayats"].delete_one({"gp_id": gp_id})
+        if res.deleted_count == 0:
+            return jsonify({"status": "error", "message": "Gram Panchayat not found."}), 404
         log_activity("DELETE_GP", "ADMINISTRATIVE", "gram_panchayat", gp_id)
         return jsonify({"status": "success", "message": "Gram Panchayat deleted."})
     except Exception:

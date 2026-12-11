@@ -1,0 +1,17 @@
+\begin{table}[htbp]
+\centering
+\caption{Temporal-Split Crop Yield Estimation Benchmarks on Audited Odisha DES APY + NASA POWER Dataset (Validation 2012--2013, Held-Out Test 2014--2015, N = 1,064).}
+\label{tab:yield_benchmarks}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lrrrrrrl}
+\toprule
+Model & Val MAE (t/ha) & Val RMSE (t/ha) & Val R2 & Test MAE (t/ha) & Test RMSE (t/ha) & Test R2 & Uncertainty Bounds \\
+\midrule
+Mean Baseline & 5.8463 & 14.5636 & -0.0051 & 5.6552 & 13.4861 & -0.0048 & Point Only \\
+Ridge Regression & 1.1244 & 3.9859 & 0.9247 & 0.9607 & 2.8542 & 0.9550 & Point Only \\
+Random Forest & 1.1082 & 4.1217 & 0.9195 & 0.8799 & 2.9097 & 0.9532 & Point Only \\
+XGBoost & 1.1196 & 4.1558 & 0.9182 & 0.9387 & 3.1894 & 0.9438 & P10-P90 Quantiles \\
+\bottomrule
+\end{tabular}
+}
+\end{table}

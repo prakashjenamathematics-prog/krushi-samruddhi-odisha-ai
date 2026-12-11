@@ -6,7 +6,6 @@ from pathlib import Path
 
 from PIL import Image
 import pytest
-from sqlalchemy import text
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = BACKEND_DIR.parent
@@ -14,7 +13,7 @@ WORKSPACE_DIR = PROJECT_DIR.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app import create_app  # noqa: E402
-from database import engine  # noqa: E402
+from database import db  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -43,22 +42,20 @@ def test_health_and_database_connection(client):
 
     r2 = client.get("/api/database-test")
     assert r2.status_code == 200
-    assert r2.get_json()["database"] == "krushi_samruddhi_odisha"
+    r2_json = r2.get_json()
+    assert r2_json["database"] == "krushi_samruddhi_odisha"
+    assert r2_json["engine"] == "MongoDB Atlas"
 
 
-def test_mysql_administrative_and_gis_integrity():
-    with engine.connect() as conn:
-        counts = conn.execute(
-            text("""
-                SELECT
-                    (SELECT COUNT(*) FROM districts) AS d_cnt,
-                    (SELECT COUNT(*) FROM blocks) AS b_cnt,
-                    (SELECT COUNT(*) FROM gram_panchayats) AS gp_cnt,
-                    (SELECT COUNT(*) FROM villages) AS v_cnt,
-                    (SELECT COUNT(*) FROM villages WHERE census_code IS NOT NULL) AS cen_cnt,
-                    (SELECT COUNT(*) FROM villages WHERE latitude IS NOT NULL AND longitude IS NOT NULL) AS geo_cnt
-            """)
-        ).mappings().first()
+def test_mongodb_administrative_and_gis_integrity():
+    counts = {
+        "d_cnt": db["districts"].count_documents({}),
+        "b_cnt": db["blocks"].count_documents({}),
+        "gp_cnt": db["gram_panchayats"].count_documents({}),
+        "v_cnt": db["villages"].count_documents({}),
+        "cen_cnt": db["villages"].count_documents({"census_code": {"$ne": None}}),
+        "geo_cnt": db["villages"].count_documents({"latitude": {"$ne": None}, "longitude": {"$ne": None}}),
+    }
 
     assert counts["d_cnt"] >= 30
     assert counts["b_cnt"] >= 314
@@ -99,6 +96,7 @@ def test_authentication_and_rbac_enforcement(client):
     sys_resp = client.get("/api/admin/system-status", headers=admin_hdr)
     assert sys_resp.status_code == 200
     assert sys_resp.get_json()["data"]["database"]["connected"] is True
+    assert sys_resp.get_json()["data"]["database"]["engine"] == "MongoDB Atlas"
 
     logs_resp = client.get("/api/admin/audit-logs", headers=admin_hdr)
     assert logs_resp.status_code == 200
@@ -180,7 +178,7 @@ def test_weather_and_risk_alerts(client):
         assert "temperature" in w_json["current"]
         assert len(w_json["forecast"]) >= 3
 
-    # Second call should hit MySQL weather cache cleanly
+    # Second call should hit MongoDB Atlas weather cache cleanly
     w_cached = client.get("/api/weather/49424").get_json()
     if w_cached["status"] == "success":
         assert w_cached["cache_hit"] is True
@@ -205,8 +203,7 @@ def test_weather_and_risk_alerts(client):
     assert res_alert.status_code == 200
 
     # Clean up temporary test advisory so production database contains only real advisories
-    with engine.begin() as conn:
-        conn.execute(text("DELETE FROM risk_alerts WHERE alert_id = :aid OR title_en LIKE 'Test %'"), {"aid": aid})
+    db["risk_alerts"].delete_many({"$or": [{"alert_id": aid}, {"title_en": {"$regex": "^Test "}}]})
 
 
 # ============================================================================

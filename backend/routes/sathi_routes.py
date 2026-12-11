@@ -1,8 +1,7 @@
-import json
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy import text
+from pymongo import ASCENDING
 
-from database import engine
+from database import clean_doc, db
 from services.sathi_service import process_sathi_chat
 from services.security import optional_auth, rate_limit
 
@@ -39,30 +38,19 @@ def sathi_chat():
 @optional_auth
 def sathi_history():
     session_id = (request.args.get("session_id") or "default-sathi-session").strip()
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT message_id, session_id, language, sender, message_text,
-                       tools_used_json, feedback_rating, created_at
-                FROM sathi_conversations
-                WHERE session_id = :sid
-                ORDER BY message_id ASC
-                LIMIT 100
-            """),
-            {"sid": session_id[:80]},
-        ).mappings().all()
-
-    out = []
-    for r in rows:
-        item = dict(r)
-        if hasattr(item.get("created_at"), "isoformat"):
-            item["created_at"] = item["created_at"].isoformat()
-        if isinstance(item.get("tools_used_json"), str):
-            try:
-                item["tools_used_json"] = json.loads(item["tools_used_json"])
-            except Exception:
-                pass
-        out.append(item)
+    rows = list(
+        db["sathi_conversations"]
+        .find(
+            {"session_id": session_id[:80]},
+            {
+                "_id": 0, "message_id": 1, "session_id": 1, "language": 1, "sender": 1,
+                "message_text": 1, "tools_used_json": 1, "feedback_rating": 1, "created_at": 1,
+            },
+        )
+        .sort("message_id", ASCENDING)
+        .limit(100)
+    )
+    out = [clean_doc(r, iso_dates=True) for r in rows]
     return jsonify({"status": "success", "session_id": session_id, "count": len(out), "data": out})
 
 
@@ -72,11 +60,7 @@ def clear_sathi_history():
     session_id = (request.args.get("session_id") or (request.get_json(silent=True) or {}).get("session_id") or "").strip()
     if not session_id:
         return jsonify({"status": "error", "message": "session_id is required."}), 400
-    with engine.begin() as conn:
-        conn.execute(
-            text("DELETE FROM sathi_conversations WHERE session_id = :sid"),
-            {"sid": session_id[:80]},
-        )
+    db["sathi_conversations"].delete_many({"session_id": session_id[:80]})
     return jsonify({"status": "success", "message": "Conversation history cleared."})
 
 
@@ -89,11 +73,10 @@ def sathi_feedback():
     if not message_id or rating not in (-1, 1, 0, 2, 3, 4, 5):
         return jsonify({"status": "error", "message": "Valid message_id and rating are required."}), 400
 
-    with engine.begin() as conn:
-        res = conn.execute(
-            text("UPDATE sathi_conversations SET feedback_rating = :rat WHERE message_id = :mid"),
-            {"rat": int(rating), "mid": int(message_id)},
-        )
-        if res.rowcount == 0:
-            return jsonify({"status": "error", "message": "Message not found."}), 404
+    res = db["sathi_conversations"].update_one(
+        {"message_id": int(message_id)},
+        {"$set": {"feedback_rating": int(rating)}},
+    )
+    if res.matched_count == 0:
+        return jsonify({"status": "error", "message": "Message not found."}), 404
     return jsonify({"status": "success", "message": "Thank you for your feedback."})

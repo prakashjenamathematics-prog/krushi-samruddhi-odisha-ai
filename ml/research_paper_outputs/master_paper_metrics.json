@@ -1,0 +1,35 @@
+{
+  "yield": {
+    "test_n": 1064,
+    "xgb_mae": 0.9387,
+    "xgb_rmse": 3.1894,
+    "xgb_r2": 0.9438,
+    "picp_all_pct": 66.35,
+    "mpiw_all_t_ha": 1.964,
+    "rice_test_n": 154,
+    "rice_mae": 0.6132,
+    "rice_picp_pct": 63.64
+  },
+  "rl": {
+    "episodes_per_policy": 240,
+    "dqn_mean_reward": 9.4998,
+    "fixed_cal_mean_reward": 1.6455,
+    "welch_t_vs_fixed": 11.84,
+    "welch_p_vs_fixed": 1.6595794702538184e-28,
+    "leaching_reduction_pct": 38.46
+  },
+  "plant_disease": {
+    "test_n": 497,
+    "num_classes": 50,
+    "effnet_acc_pct": 83.1,
+    "mobilenet_acc_pct": 83.3,
+    "soft_voting_ensemble_acc_pct": 86.12,
+    "soft_voting_ensemble_f1_pct": 86.05,
+    "top3_ensemble_acc_pct": 96.38,
+    "consensus_coverage_pct": 82.29,
+    "consensus_agree_acc_pct": 92.67,
+    "consensus_disagree_acc_pct": 55.68,
+    "ood_real_leaf_recall_pct": 100.0,
+    "ood_non_leaf_reject_pct": 100.0
+  }
+}

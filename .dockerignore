@@ -1,0 +1,25 @@
+# Exclude local virtualenvs, node_modules, secrets, backups, and docs from Docker build
+.git
+.gitignore
+.env
+.env.*
+backend/.env
+backend/.env.*
+backend/venv
+backend/__pycache__
+backend/uploads
+backend/census_mapping/*.csv
+backend/odia_mapping/*.csv
+backend/*.csv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+frontend/node_modules
+frontend/dist
+frontend/.vite
+database/backups
+docs
+*.log
+*.zip
+*.pdf
+*.docx

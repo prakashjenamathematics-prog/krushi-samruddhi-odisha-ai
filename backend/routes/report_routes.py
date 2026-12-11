@@ -2,13 +2,13 @@ import csv
 import io
 from flask import Blueprint, Response, jsonify, request, send_file
 import openpyxl
+from pymongo import ASCENDING, DESCENDING
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from sqlalchemy import text
 
-from database import engine
+from database import clean_doc, db
 from services.ai_service import get_model_registry_dashboard
 from services.security import log_activity, optional_auth
 from services.weather_service import fetch_odisha_live_districts_grid
@@ -16,89 +16,157 @@ from services.weather_service import fetch_odisha_live_districts_grid
 report_bp = Blueprint("report_bp", __name__, url_prefix="/api")
 
 
+def _district_coverage_summary(district_id: int | None = None) -> list[dict]:
+    d_filt = {"district_id": district_id} if district_id else {}
+    districts = list(
+        db["districts"]
+        .find(d_filt, {"_id": 0, "district_id": 1, "district_name_en": 1, "district_name_or": 1})
+        .sort("district_name_en", ASCENDING)
+    )
+    blk_counts = {
+        int(c["_id"]): int(c["cnt"])
+        for c in db["blocks"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
+        if c["_id"] is not None
+    }
+    gp_counts = {
+        int(c["_id"]): int(c["cnt"])
+        for c in db["gram_panchayats"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
+        if c["_id"] is not None
+    }
+    v_stats = {
+        int(c["_id"]): c
+        for c in db["villages"].aggregate([
+            {"$match": d_filt},
+            {
+                "$group": {
+                    "_id": "$district_id",
+                    "villages": {"$sum": 1},
+                    "census_villages": {"$sum": {"$cond": [{"$ne": ["$census_code", None]}, 1, 0]}},
+                    "lgd_villages": {"$sum": {"$cond": [{"$ne": ["$lgd_code", None]}, 1, 0]}},
+                    "gis_villages": {
+                        "$sum": {
+                            "$cond": [
+                                {"$and": [{"$ne": ["$latitude", None]}, {"$ne": ["$longitude", None]}]},
+                                1,
+                                0,
+                            ]
+                        }
+                    },
+                }
+            },
+        ])
+        if c["_id"] is not None
+    }
+    out = []
+    for d in districts:
+        did = int(d["district_id"])
+        vs = v_stats.get(did, {})
+        out.append({
+            "district_id": did,
+            "district_name_en": d["district_name_en"],
+            "district_name_or": d.get("district_name_or"),
+            "blocks": blk_counts.get(did, 0),
+            "gps": gp_counts.get(did, 0),
+            "villages": int(vs.get("villages") or 0),
+            "census_villages": int(vs.get("census_villages") or 0),
+            "lgd_villages": int(vs.get("lgd_villages") or 0),
+            "gis_villages": int(vs.get("gis_villages") or 0),
+        })
+    return out
+
+
 @report_bp.route("/dashboard/overview", methods=["GET"])
 def dashboard_overview():
     try:
-        with engine.connect() as conn:
-            kpis = conn.execute(
-                text("""
-                    SELECT
-                        (SELECT COUNT(*) FROM districts) AS total_districts,
-                        (SELECT COUNT(*) FROM blocks) AS total_blocks,
-                        (SELECT COUNT(*) FROM gram_panchayats) AS total_gps,
-                        (SELECT COUNT(*) FROM villages) AS total_villages,
-                        (SELECT COUNT(*) FROM villages WHERE latitude IS NOT NULL AND longitude IS NOT NULL) AS georeferenced_villages,
-                        (SELECT COUNT(*) FROM villages WHERE census_code IS NOT NULL) AS census_verified_villages,
-                        (SELECT COUNT(*) FROM weather_data) AS weather_records,
-                        (SELECT COUNT(*) FROM risk_alerts WHERE status = 'ACTIVE') AS active_risk_alerts,
-                        (SELECT COUNT(*) FROM agricultural_records) AS historical_crop_records,
-                        (SELECT COUNT(*) FROM yield_predictions) + (SELECT COUNT(*) FROM rl_recommendations) + (SELECT COUNT(*) FROM disease_predictions) AS total_ai_predictions
-                """)
-            ).mappings().first()
+        kpis = {
+            "total_districts": db["districts"].estimated_document_count(),
+            "total_blocks": db["blocks"].estimated_document_count(),
+            "total_gps": db["gram_panchayats"].estimated_document_count(),
+            "total_villages": db["villages"].estimated_document_count(),
+            "georeferenced_villages": db["villages"].count_documents({"latitude": {"$ne": None}, "longitude": {"$ne": None}}),
+            "census_verified_villages": db["villages"].count_documents({"census_code": {"$ne": None}}),
+            "weather_records": db["weather_data"].estimated_document_count(),
+            "active_risk_alerts": db["risk_alerts"].count_documents({"status": "ACTIVE"}),
+            "historical_crop_records": db["agricultural_records"].estimated_document_count(),
+            "total_ai_predictions": (
+                db["yield_predictions"].estimated_document_count()
+                + db["rl_recommendations"].estimated_document_count()
+                + db["disease_predictions"].estimated_document_count()
+            ),
+        }
 
-            # All 19 historical years (1997-2015) without artificial truncation
-            rainfall_trends = conn.execute(
-                text("""
-                    SELECT crop_year AS year,
-                           ROUND(AVG(CASE WHEN crop_season = 'Kharif' THEN seasonal_rainfall_mm END), 1) AS kharif_rainfall_mm,
-                           ROUND(AVG(CASE WHEN crop_season = 'Rabi' THEN seasonal_rainfall_mm END), 1) AS rabi_rainfall_mm,
-                           ROUND(AVG(seasonal_mean_temp_c), 2) AS mean_temp_c
-                    FROM agricultural_records
-                    WHERE seasonal_rainfall_mm IS NOT NULL
-                    GROUP BY crop_year
-                    ORDER BY crop_year ASC
-                """)
-            ).mappings().all()
+        rainfall_trends = list(
+            db["agricultural_records"].aggregate([
+                {"$match": {"seasonal_rainfall_mm": {"$ne": None}}},
+                {
+                    "$group": {
+                        "_id": "$crop_year",
+                        "kharif_rainfall_mm": {
+                            "$avg": {"$cond": [{"$eq": ["$crop_season", "Kharif"]}, "$seasonal_rainfall_mm", None]}
+                        },
+                        "rabi_rainfall_mm": {
+                            "$avg": {"$cond": [{"$eq": ["$crop_season", "Rabi"]}, "$seasonal_rainfall_mm", None]}
+                        },
+                        "mean_temp_c": {"$avg": "$seasonal_mean_temp_c"},
+                    }
+                },
+                {"$sort": {"_id": 1}},
+            ])
+        )
 
-            top_crops = conn.execute(
-                text("""
-                    SELECT c.crop_name_en, c.crop_name_or,
-                           ROUND(AVG(ar.yield_tonnes_per_ha), 2) AS avg_yield_t_ha,
-                           ROUND(SUM(ar.cultivated_area_ha) / 1000.0, 1) AS total_area_kha
-                    FROM agricultural_records ar
-                    JOIN crops c ON ar.crop_id = c.crop_id
-                    WHERE ar.crop_year >= 2010
-                    GROUP BY c.crop_id
-                    ORDER BY total_area_kha DESC
-                    LIMIT 12
-                """)
-            ).mappings().all()
+        top_crops = list(
+            db["agricultural_records"].aggregate([
+                {"$match": {"crop_year": {"$gte": 2010}}},
+                {
+                    "$group": {
+                        "_id": "$crop_id",
+                        "crop_name_en": {"$first": "$crop_name_en"},
+                        "crop_name_or": {"$first": "$crop_name_or"},
+                        "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
+                        "total_area_ha": {"$sum": "$cultivated_area_ha"},
+                    }
+                },
+                {"$sort": {"total_area_ha": -1}},
+                {"$limit": 12},
+            ])
+        )
 
-            recent_alerts = conn.execute(
-                text("""
-                    SELECT ra.alert_id, ra.alert_category, ra.severity, ra.title_en, ra.title_or,
-                           ra.status, ra.alert_date, v.village_name_en, d.district_name_en
-                    FROM risk_alerts ra
-                    JOIN villages v ON ra.village_id = v.village_id
-                    JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                    JOIN blocks b ON gp.block_id = b.block_id
-                    JOIN districts d ON b.district_id = d.district_id
-                    WHERE ra.status = 'ACTIVE'
-                    ORDER BY FIELD(ra.severity, 'High', 'Medium', 'Low'), ra.alert_date DESC
-                    LIMIT 15
-                """)
-            ).mappings().all()
+        recent_alerts = list(
+            db["risk_alerts"]
+            .find(
+                {"status": "ACTIVE"},
+                {
+                    "_id": 0, "alert_id": 1, "alert_category": 1, "severity": 1,
+                    "title_en": 1, "title_or": 1, "status": 1, "alert_date": 1,
+                    "village_name_en": 1, "district_name_en": 1,
+                },
+            )
+            .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
+            .limit(15)
+        )
 
-            recent_logs = conn.execute(
-                text("""
-                    SELECT log_id, username_snapshot, action_type, module_name, entity_type, created_at
-                    FROM user_activity_logs
-                    ORDER BY log_id DESC LIMIT 15
-                """)
-            ).mappings().all()
+        recent_logs = list(
+            db["user_activity_logs"]
+            .find(
+                {},
+                {"_id": 0, "log_id": 1, "username_snapshot": 1, "action_type": 1, "module_name": 1, "entity_type": 1, "created_at": 1},
+            )
+            .sort("log_id", DESCENDING)
+            .limit(15)
+        )
 
         models = get_model_registry_dashboard()
 
         return jsonify({
             "status": "success",
             "data": {
-                "kpis": {k: int(v or 0) for k, v in dict(kpis).items()},
+                "kpis": {k: int(v or 0) for k, v in kpis.items()},
                 "rainfall_trends": [
                     {
-                        "year": int(r["year"]),
-                        "kharif_rainfall_mm": float(r["kharif_rainfall_mm"] or 0),
-                        "rabi_rainfall_mm": float(r["rabi_rainfall_mm"] or 0),
-                        "mean_temp_c": float(r["mean_temp_c"] or 0),
+                        "year": int(r["_id"]),
+                        "kharif_rainfall_mm": round(float(r["kharif_rainfall_mm"] or 0), 1),
+                        "rabi_rainfall_mm": round(float(r["rabi_rainfall_mm"] or 0), 1),
+                        "mean_temp_c": round(float(r["mean_temp_c"] or 0), 2),
                     }
                     for r in rainfall_trends
                 ],
@@ -106,25 +174,13 @@ def dashboard_overview():
                     {
                         "crop_name_en": r["crop_name_en"],
                         "crop_name_or": r["crop_name_or"],
-                        "avg_yield_t_ha": float(r["avg_yield_t_ha"] or 0),
-                        "total_area_kha": float(r["total_area_kha"] or 0),
+                        "avg_yield_t_ha": round(float(r["avg_yield_t_ha"] or 0), 2),
+                        "total_area_kha": round(float(r["total_area_ha"] or 0) / 1000.0, 1),
                     }
                     for r in top_crops
                 ],
-                "recent_alerts": [
-                    {
-                        **dict(a),
-                        "alert_date": a["alert_date"].isoformat() if hasattr(a["alert_date"], "isoformat") else a["alert_date"],
-                    }
-                    for a in recent_alerts
-                ],
-                "recent_activity": [
-                    {
-                        **dict(lg),
-                        "created_at": lg["created_at"].isoformat() if hasattr(lg["created_at"], "isoformat") else lg["created_at"],
-                    }
-                    for lg in recent_logs
-                ],
+                "recent_alerts": [clean_doc(a, iso_dates=True) for a in recent_alerts],
+                "recent_activity": [clean_doc(lg, iso_dates=True) for lg in recent_logs],
                 "ai_models": models,
             },
         })
@@ -137,100 +193,69 @@ def reports_summary():
     district_id = request.args.get("district_id", type=int)
     crop_filter = (request.args.get("crop") or "Rice").strip()
 
-    params = {"crop": crop_filter}
-    dist_clause = ""
+    district_summary = _district_coverage_summary(None)
+    all_crops = [
+        r["crop_name_en"]
+        for r in db["crops"].find({}, {"_id": 0, "crop_name_en": 1}).sort("crop_name_en", ASCENDING)
+    ]
+
+    match_crop: dict = {"crop_name_en": crop_filter}
     if district_id:
-        dist_clause = " AND ar.district_id = :did "
-        params["did"] = district_id
+        match_crop["district_id"] = district_id
 
-    with engine.connect() as conn:
-        # Complete 30-district coverage including Census & LGD counts
-        district_summary = conn.execute(
-            text("""
-                SELECT d.district_id, d.district_name_en, d.district_name_or,
-                       COUNT(DISTINCT b.block_id) AS blocks,
-                       COUNT(DISTINCT gp.gp_id) AS gps,
-                       COUNT(DISTINCT v.village_id) AS villages,
-                       SUM(v.census_code IS NOT NULL) AS census_villages,
-                       SUM(v.lgd_code IS NOT NULL) AS lgd_villages,
-                       SUM(v.latitude IS NOT NULL AND v.longitude IS NOT NULL) AS gis_villages
-                FROM districts d
-                LEFT JOIN blocks b ON b.district_id = d.district_id
-                LEFT JOIN gram_panchayats gp ON gp.block_id = b.block_id
-                LEFT JOIN villages v ON v.gp_id = gp.gp_id
-                GROUP BY d.district_id
-                ORDER BY d.district_name_en ASC
-            """)
-        ).mappings().all()
+    crop_trends = list(
+        db["agricultural_records"].aggregate([
+            {"$match": match_crop},
+            {
+                "$group": {
+                    "_id": "$crop_year",
+                    "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
+                    "total_production_t": {"$sum": "$production_tonnes"},
+                    "avg_rainfall_mm": {"$avg": "$seasonal_rainfall_mm"},
+                }
+            },
+            {"$sort": {"_id": 1}},
+        ])
+    )
 
-        all_crops = [r[0] for r in conn.execute(text("SELECT crop_name_en FROM crops ORDER BY crop_name_en ASC")).all()]
+    alert_breakdown = list(
+        db["risk_alerts"].aggregate([
+            {"$match": {"status": "ACTIVE"}},
+            {
+                "$group": {
+                    "_id": {"category": "$alert_category", "severity": "$severity"},
+                    "count": {"$sum": 1},
+                }
+            },
+            {"$sort": {"count": -1}},
+        ])
+    )
 
-        crop_trends = conn.execute(
-            text(f"""
-                SELECT ar.crop_year,
-                       ROUND(AVG(ar.yield_tonnes_per_ha), 3) AS avg_yield_t_ha,
-                       ROUND(SUM(ar.production_tonnes), 1) AS total_production_t,
-                       ROUND(AVG(ar.seasonal_rainfall_mm), 1) AS avg_rainfall_mm
-                FROM agricultural_records ar
-                JOIN crops c ON ar.crop_id = c.crop_id
-                WHERE c.crop_name_en = :crop {dist_clause}
-                GROUP BY ar.crop_year
-                ORDER BY ar.crop_year ASC
-            """),
-            params,
-        ).mappings().all()
-
-        alert_breakdown = conn.execute(
-            text("""
-                SELECT alert_category, severity, status, COUNT(*) AS count
-                FROM risk_alerts
-                WHERE status = 'ACTIVE'
-                GROUP BY alert_category, severity, status
-                ORDER BY count DESC
-            """)
-        ).mappings().all()
-
-        pred_counts = conn.execute(
-            text("""
-                SELECT
-                    (SELECT COUNT(*) FROM yield_predictions) AS yield_predictions,
-                    (SELECT COUNT(*) FROM rl_recommendations) AS rl_recommendations,
-                    (SELECT COUNT(*) FROM disease_predictions) AS disease_predictions
-            """)
-        ).mappings().first()
+    pred_counts = {
+        "yield_predictions": int(db["yield_predictions"].estimated_document_count()),
+        "rl_recommendations": int(db["rl_recommendations"].estimated_document_count()),
+        "disease_predictions": int(db["disease_predictions"].estimated_document_count()),
+    }
 
     return jsonify({
         "status": "success",
         "data": {
             "supported_crops": all_crops,
-            "administrative_district_summary": [
-                {
-                    "district_id": r["district_id"],
-                    "district_name_en": r["district_name_en"],
-                    "district_name_or": r["district_name_or"],
-                    "blocks": int(r["blocks"] or 0),
-                    "gps": int(r["gps"] or 0),
-                    "villages": int(r["villages"] or 0),
-                    "census_villages": int(r["census_villages"] or 0),
-                    "lgd_villages": int(r["lgd_villages"] or 0),
-                    "gis_villages": int(r["gis_villages"] or 0),
-                }
-                for r in district_summary
-            ],
+            "administrative_district_summary": district_summary,
             "crop_yield_trends": [
                 {
-                    "year": int(r["crop_year"]),
-                    "avg_yield_t_ha": float(r["avg_yield_t_ha"] or 0),
-                    "total_production_t": float(r["total_production_t"] or 0),
-                    "avg_rainfall_mm": float(r["avg_rainfall_mm"] or 0),
+                    "year": int(r["_id"]),
+                    "avg_yield_t_ha": round(float(r["avg_yield_t_ha"] or 0), 3),
+                    "total_production_t": round(float(r["total_production_t"] or 0), 1),
+                    "avg_rainfall_mm": round(float(r["avg_rainfall_mm"] or 0), 1),
                 }
                 for r in crop_trends
             ],
             "risk_alert_breakdown": [
-                {"category": r["alert_category"], "severity": r["severity"], "count": int(r["count"])}
+                {"category": r["_id"]["category"], "severity": r["_id"]["severity"], "count": int(r["count"])}
                 for r in alert_breakdown
             ],
-            "prediction_counts": {k: int(v or 0) for k, v in dict(pred_counts).items()},
+            "prediction_counts": pred_counts,
             "model_performance": get_model_registry_dashboard(),
         },
     })
@@ -243,114 +268,134 @@ def export_report():
     report_type = (request.args.get("report_type") or "administrative").strip().lower()
     district_id = request.args.get("district_id", type=int)
 
-    with engine.connect() as conn:
-        if report_type == "yield":
-            # Full unrestricted export across all 13,517 Odisha historical crop records
-            sql = """
-                SELECT d.district_name_en AS District, c.crop_name_en AS Crop,
-                       ar.crop_year AS Year, ar.crop_season AS Season,
-                       ar.cultivated_area_ha AS Area_Ha, ar.production_tonnes AS Production_Tonnes,
-                       ar.yield_tonnes_per_ha AS Yield_T_Ha, ar.seasonal_rainfall_mm AS Rainfall_MM,
-                       ar.seasonal_mean_temp_c AS Mean_Temp_C
-                FROM agricultural_records ar
-                JOIN districts d ON ar.district_id = d.district_id
-                JOIN crops c ON ar.crop_id = c.crop_id
-                WHERE (:did IS NULL OR ar.district_id = :did)
-                ORDER BY ar.crop_year DESC, d.district_name_en, c.crop_name_en
-            """
-            rows = conn.execute(text(sql), {"did": district_id}).mappings().all()
-            title = "Odisha Complete Historical Crop Yield & Weather Report"
-        elif report_type == "alerts":
-            sql = """
-                SELECT ra.alert_id AS ID, d.district_name_en AS District, v.village_name_en AS Village,
-                       ra.alert_category AS Category, ra.severity AS Severity, ra.status AS Status,
-                       ra.title_en AS Title, ra.description_en AS Advisory, ra.alert_date AS Alert_Date
-                FROM risk_alerts ra
-                JOIN villages v ON ra.village_id = v.village_id
-                JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                JOIN blocks b ON gp.block_id = b.block_id
-                JOIN districts d ON b.district_id = d.district_id
-                WHERE (:did IS NULL OR d.district_id = :did)
-                ORDER BY (ra.status = 'ACTIVE') DESC, ra.alert_date DESC
-            """
-            rows = conn.execute(text(sql), {"did": district_id}).mappings().all()
-            title = "Odisha Agricultural Risk Alerts Report"
-        elif report_type == "villages":
-            sql = """
-                SELECT d.district_name_en AS District_EN, d.district_name_or AS District_OR,
-                       b.block_name_en AS Block_EN, gp.gp_name_en AS Gram_Panchayat_EN,
-                       v.village_name_en AS Village_EN, v.village_name_or AS Village_OR,
-                       v.lgd_code AS LGD_Code, v.census_code AS Census_2011_Code,
-                       v.latitude AS Latitude_WGS84, v.longitude AS Longitude_WGS84
-                FROM villages v
-                JOIN gram_panchayats gp ON v.gp_id = gp.gp_id
-                JOIN blocks b ON gp.block_id = b.block_id
-                JOIN districts d ON b.district_id = d.district_id
-                WHERE (:did IS NULL OR d.district_id = :did)
-                ORDER BY d.district_name_en, b.block_name_en, gp.gp_name_en, v.village_name_en
-            """
-            rows = conn.execute(text(sql), {"did": district_id}).mappings().all()
-            title = "Odisha Complete Village Master Directory (LGD, Census & WGS84)"
-        elif report_type == "live_weather":
-            grid = fetch_odisha_live_districts_grid(force_refresh=False)
-            stations = grid.get("stations", [])
-            if district_id:
-                stations = [s for s in stations if int(s["district_id"]) == int(district_id)]
-            rows = [
-                {
-                    "District": s["district_name_en"],
-                    "Observed_IST": s["observed_time"],
-                    "Air_Temp_C": s["air_temp_c"],
-                    "Soil_Surface_0cm_C": s["soil_temp_0cm_c"],
-                    "Feels_Like_C": s["feels_like_c"],
-                    "Dew_Point_C": s["dew_point_c"],
-                    "Wind_Speed_kmh": s["wind_speed_kmh"],
-                    "Wind_Gusts_kmh": s["wind_gusts_kmh"],
-                    "Wind_Direction": f"{s['wind_direction_deg']}° ({s['wind_cardinal']})",
-                    "Rain_mm": s["rain_mm"],
-                    "Humidity_pct": s["humidity_pct"],
-                    "Soil_Moisture_pct": s["soil_moisture_pct"],
-                    "Pressure_hPa": s["pressure_hpa"],
-                    "Condition": s["condition_en"],
-                }
-                for s in stations
-            ]
-            title = "Odisha Real-Time 30-District Environmental Telemetry Report"
-        elif report_type == "models":
-            models = get_model_registry_dashboard()
-            rows = [
-                {
-                    "Model_Key": m["model_key"],
-                    "Model_Name": m["model_name"],
-                    "Type": m["model_type"],
-                    "Algorithm": m["algorithm"],
-                    "Version": m["version"],
-                    "Status": m["status"],
-                    "Trained_Samples": m["trained_samples"] or 0,
-                    "Size_MB": m["model_size_mb"] or 0,
-                }
-                for m in models
-            ]
-            title = "AI Model Registry & Evaluation Summary"
-        else:
-            sql = """
-                SELECT d.district_id AS District_ID, d.district_name_en AS District_EN,
-                       COUNT(DISTINCT b.block_id) AS Blocks,
-                       COUNT(DISTINCT gp.gp_id) AS Gram_Panchayats,
-                       COUNT(DISTINCT v.village_id) AS Total_Villages,
-                       SUM(v.lgd_code IS NOT NULL) AS LGD_Verified,
-                       SUM(v.census_code IS NOT NULL) AS Census_Verified,
-                       SUM(v.latitude IS NOT NULL AND v.longitude IS NOT NULL) AS GIS_Georeferenced
-                FROM districts d
-                LEFT JOIN blocks b ON b.district_id = d.district_id
-                LEFT JOIN gram_panchayats gp ON gp.block_id = b.block_id
-                LEFT JOIN villages v ON v.gp_id = gp.gp_id
-                WHERE (:did IS NULL OR d.district_id = :did)
-                GROUP BY d.district_id
-                ORDER BY d.district_name_en
-            """
-            rows = conn.execute(text(sql), {"did": district_id}).mappings().all()
-            title = "Odisha 30-District Administrative, Census & GIS Coverage Report"
+    d_filt = {"district_id": district_id} if district_id else {}
+
+    if report_type == "yield":
+        cursor = (
+            db["agricultural_records"]
+            .find(d_filt, {"_id": 0})
+            .sort([("crop_year", DESCENDING), ("district_name_en", ASCENDING), ("crop_name_en", ASCENDING)])
+        )
+        rows = [
+            {
+                "District": r.get("district_name_en"),
+                "Crop": r.get("crop_name_en"),
+                "Year": r.get("crop_year"),
+                "Season": r.get("crop_season"),
+                "Area_Ha": r.get("cultivated_area_ha"),
+                "Production_Tonnes": r.get("production_tonnes"),
+                "Yield_T_Ha": r.get("yield_tonnes_per_ha"),
+                "Rainfall_MM": r.get("seasonal_rainfall_mm"),
+                "Mean_Temp_C": r.get("seasonal_mean_temp_c"),
+            }
+            for r in cursor
+        ]
+        title = "Odisha Complete Historical Crop Yield & Weather Report"
+    elif report_type == "alerts":
+        cursor = (
+            db["risk_alerts"]
+            .find(d_filt, {"_id": 0})
+            .sort([("status", ASCENDING), ("alert_date", DESCENDING)])
+        )
+        rows = [
+            {
+                "ID": r.get("alert_id"),
+                "District": r.get("district_name_en"),
+                "Village": r.get("village_name_en"),
+                "Category": r.get("alert_category"),
+                "Severity": r.get("severity"),
+                "Status": r.get("status"),
+                "Title": r.get("title_en"),
+                "Advisory": r.get("description_en"),
+                "Alert_Date": r["alert_date"].isoformat() if hasattr(r.get("alert_date"), "isoformat") else r.get("alert_date"),
+            }
+            for r in cursor
+        ]
+        title = "Odisha Agricultural Risk Alerts Report"
+    elif report_type == "villages":
+        cursor = (
+            db["villages"]
+            .find(d_filt, {"_id": 0, "location": 0})
+            .sort([
+                ("district_name_en", ASCENDING),
+                ("block_name_en", ASCENDING),
+                ("gp_name_en", ASCENDING),
+                ("village_name_en", ASCENDING),
+            ])
+        )
+        rows = [
+            {
+                "District_EN": r.get("district_name_en"),
+                "District_OR": r.get("district_name_or"),
+                "Block_EN": r.get("block_name_en"),
+                "Gram_Panchayat_EN": r.get("gp_name_en"),
+                "Village_EN": r.get("village_name_en"),
+                "Village_OR": r.get("village_name_or"),
+                "LGD_Code": r.get("lgd_code"),
+                "Census_2011_Code": r.get("census_code"),
+                "Latitude_WGS84": r.get("latitude"),
+                "Longitude_WGS84": r.get("longitude"),
+            }
+            for r in cursor
+        ]
+        title = "Odisha Complete Village Master Directory (LGD, Census & WGS84)"
+    elif report_type == "live_weather":
+        grid = fetch_odisha_live_districts_grid(force_refresh=False)
+        stations = grid.get("stations", [])
+        if district_id:
+            stations = [s for s in stations if int(s["district_id"]) == int(district_id)]
+        rows = [
+            {
+                "District": s["district_name_en"],
+                "Observed_IST": s["observed_time"],
+                "Air_Temp_C": s["air_temp_c"],
+                "Soil_Surface_0cm_C": s["soil_temp_0cm_c"],
+                "Feels_Like_C": s["feels_like_c"],
+                "Dew_Point_C": s["dew_point_c"],
+                "Wind_Speed_kmh": s["wind_speed_kmh"],
+                "Wind_Gusts_kmh": s["wind_gusts_kmh"],
+                "Wind_Direction": f"{s['wind_direction_deg']}° ({s['wind_cardinal']})",
+                "Rain_mm": s["rain_mm"],
+                "Humidity_pct": s["humidity_pct"],
+                "Soil_Moisture_pct": s["soil_moisture_pct"],
+                "Pressure_hPa": s["pressure_hpa"],
+                "Condition": s["condition_en"],
+            }
+            for s in stations
+        ]
+        title = "Odisha Real-Time 30-District Environmental Telemetry Report"
+    elif report_type == "models":
+        models = get_model_registry_dashboard()
+        rows = [
+            {
+                "Model_Key": m["model_key"],
+                "Model_Name": m["model_name"],
+                "Type": m["model_type"],
+                "Algorithm": m["algorithm"],
+                "Version": m["version"],
+                "Status": m["status"],
+                "Trained_Samples": m["trained_samples"] or 0,
+                "Size_MB": m["model_size_mb"] or 0,
+            }
+            for m in models
+        ]
+        title = "AI Model Registry & Evaluation Summary"
+    else:
+        summary = _district_coverage_summary(district_id)
+        rows = [
+            {
+                "District_ID": r["district_id"],
+                "District_EN": r["district_name_en"],
+                "Blocks": r["blocks"],
+                "Gram_Panchayats": r["gps"],
+                "Total_Villages": r["villages"],
+                "LGD_Verified": r["lgd_villages"],
+                "Census_Verified": r["census_villages"],
+                "GIS_Georeferenced": r["gis_villages"],
+            }
+            for r in summary
+        ]
+        title = "Odisha 30-District Administrative, Census & GIS Coverage Report"
 
     records = [dict(r) for r in rows]
     headers = list(records[0].keys()) if records else ["Notice"]

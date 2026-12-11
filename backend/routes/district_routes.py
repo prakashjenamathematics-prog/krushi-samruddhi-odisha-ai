@@ -1,7 +1,10 @@
-from flask import Blueprint, jsonify, request
-from sqlalchemy import text
+import datetime as dt
 
-from database import engine
+from flask import Blueprint, jsonify, request
+from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError
+
+from database import clean_doc, db, get_next_sequence, regex_contains
 from services.security import log_activity, roles_required
 
 district_bp = Blueprint("district_bp", __name__, url_prefix="/api")
@@ -11,36 +14,28 @@ district_bp = Blueprint("district_bp", __name__, url_prefix="/api")
 def get_districts():
     try:
         q_str = (request.args.get("q") or "").strip()
-        sql = """
-            SELECT
-                d.district_id,
-                d.district_name_en,
-                d.district_name_or,
-                d.lgd_district_code,
-                d.latitude,
-                d.longitude,
-                d.created_at,
-                (SELECT COUNT(*) FROM blocks b WHERE b.district_id = d.district_id) AS block_count
-            FROM districts d
-        """
-        params = {}
+        filt = {}
         if q_str:
-            sql += " WHERE d.district_name_en LIKE :q OR d.district_name_or LIKE :q "
-            params["q"] = f"%{q_str}%"
-        sql += " ORDER BY d.district_name_en"
+            rx = regex_contains(q_str)
+            filt = {"$or": [{"district_name_en": rx}, {"district_name_or": rx}]}
 
-        with engine.connect() as conn:
-            rows = conn.execute(text(sql), params).mappings().all()
+        rows = list(db["districts"].find(filt, {"_id": 0}).sort("district_name_en", ASCENDING))
+
+        # Single-pass block counts grouped by district_id
+        block_counts = {
+            int(c["_id"]): int(c["cnt"])
+            for c in db["blocks"].aggregate([{"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
+            if c["_id"] is not None
+        }
 
         data = []
         for r in rows:
-            item = dict(r)
+            item = clean_doc(r, iso_dates=True)
             if item.get("latitude") is not None:
                 item["latitude"] = float(item["latitude"])
             if item.get("longitude") is not None:
                 item["longitude"] = float(item["longitude"])
-            if hasattr(item.get("created_at"), "isoformat"):
-                item["created_at"] = item["created_at"].isoformat()
+            item["block_count"] = block_counts.get(int(item["district_id"]), 0)
             data.append(item)
 
         return jsonify({
@@ -66,25 +61,23 @@ def create_district():
         return jsonify({"status": "error", "message": "English district name is required."}), 400
 
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    INSERT INTO districts (district_name_en, district_name_or, lgd_district_code, latitude, longitude)
-                    VALUES (:en, :or_n, :lgd, :lat, :lon)
-                """),
-                {
-                    "en": name_en[:100],
-                    "or_n": name_or[:100] if name_or else None,
-                    "lgd": lgd_code[:20] if lgd_code else None,
-                    "lat": float(lat) if lat not in (None, "") else None,
-                    "lon": float(lon) if lon not in (None, "") else None,
-                },
-            )
-            new_id = res.lastrowid
+        new_id = get_next_sequence("district_id")
+        doc = {
+            "district_id": new_id,
+            "district_name_en": name_en[:100],
+            "district_name_or": name_or[:100] if name_or else None,
+            "lgd_district_code": lgd_code[:20] if lgd_code else None,
+            "latitude": float(lat) if lat not in (None, "") else None,
+            "longitude": float(lon) if lon not in (None, "") else None,
+            "created_at": dt.datetime.now(),
+        }
+        db["districts"].insert_one(doc)
         log_activity("CREATE_DISTRICT", "ADMINISTRATIVE", "district", new_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "District created.", "district_id": new_id}), 201
-    except Exception:
+    except DuplicateKeyError:
         return jsonify({"status": "error", "message": "Duplicate district name or LGD code."}), 400
+    except Exception:
+        return jsonify({"status": "error", "message": "Unable to create district."}), 400
 
 
 @district_bp.route("/districts/<int:district_id>", methods=["PUT"])
@@ -101,49 +94,52 @@ def update_district(district_id: int):
         return jsonify({"status": "error", "message": "English district name is required."}), 400
 
     try:
-        with engine.begin() as conn:
-            res = conn.execute(
-                text("""
-                    UPDATE districts
-                    SET district_name_en = :en, district_name_or = :or_n,
-                        lgd_district_code = :lgd, latitude = :lat, longitude = :lon
-                    WHERE district_id = :did
-                """),
-                {
-                    "en": name_en[:100],
-                    "or_n": name_or[:100] if name_or else None,
-                    "lgd": lgd_code[:20] if lgd_code else None,
-                    "lat": float(lat) if lat not in (None, "") else None,
-                    "lon": float(lon) if lon not in (None, "") else None,
-                    "did": district_id,
-                },
-            )
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "District not found."}), 404
+        res = db["districts"].update_one(
+            {"district_id": district_id},
+            {
+                "$set": {
+                    "district_name_en": name_en[:100],
+                    "district_name_or": name_or[:100] if name_or else None,
+                    "lgd_district_code": lgd_code[:20] if lgd_code else None,
+                    "latitude": float(lat) if lat not in (None, "") else None,
+                    "longitude": float(lon) if lon not in (None, "") else None,
+                }
+            },
+        )
+        if res.matched_count == 0:
+            return jsonify({"status": "error", "message": "District not found."}), 404
+
+        # Propagate extended reference fields cleanly across hierarchy collections
+        ref_patch = {
+            "district_name_en": name_en[:100],
+            "district_name_or": name_or[:100] if name_or else None,
+        }
+        db["blocks"].update_many({"district_id": district_id}, {"$set": ref_patch})
+        db["gram_panchayats"].update_many({"district_id": district_id}, {"$set": ref_patch})
+        db["villages"].update_many({"district_id": district_id}, {"$set": ref_patch})
+
         log_activity("UPDATE_DISTRICT", "ADMINISTRATIVE", "district", district_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "District updated."})
-    except Exception:
+    except DuplicateKeyError:
         return jsonify({"status": "error", "message": "Unable to update district (check duplicate names/codes)."}), 400
+    except Exception:
+        return jsonify({"status": "error", "message": "Unable to update district."}), 400
 
 
 @district_bp.route("/districts/<int:district_id>", methods=["DELETE"])
 @roles_required("Administrator")
 def delete_district(district_id: int):
     try:
-        with engine.begin() as conn:
-            cnt = conn.execute(
-                text("SELECT COUNT(*) AS c FROM blocks WHERE district_id = :did"),
-                {"did": district_id},
-            ).scalar()
-            if cnt and int(cnt) > 0:
-                return jsonify({
-                    "status": "error",
-                    "message": "Cannot delete district because child blocks exist (referential integrity enforced).",
-                }), 409
-            res = conn.execute(text("DELETE FROM districts WHERE district_id = :did"), {"did": district_id})
-            if res.rowcount == 0:
-                return jsonify({"status": "error", "message": "District not found."}), 404
+        cnt = db["blocks"].count_documents({"district_id": district_id}, limit=1)
+        if cnt > 0:
+            return jsonify({
+                "status": "error",
+                "message": "Cannot delete district because child blocks exist (referential integrity enforced).",
+            }), 409
+        res = db["districts"].delete_one({"district_id": district_id})
+        if res.deleted_count == 0:
+            return jsonify({"status": "error", "message": "District not found."}), 404
         log_activity("DELETE_DISTRICT", "ADMINISTRATIVE", "district", district_id)
         return jsonify({"status": "success", "message": "District deleted."})
     except Exception:
-        return jsonify({"status": "error", "message": "Unable to delete district due to foreign-key constraints."}), 409
+        return jsonify({"status": "error", "message": "Unable to delete district due to referential constraints."}), 409

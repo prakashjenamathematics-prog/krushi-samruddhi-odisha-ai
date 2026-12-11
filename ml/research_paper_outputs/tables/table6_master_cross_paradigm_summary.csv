@@ -1,0 +1,6 @@
+AI Task,Deployed Architecture,Evaluation Basis,Primary Metric,Secondary / Safety Metric,CPU Latency,Size (MB)
+Crop Yield Forecasting,XGBoost + P10/P90 Quantiles,"Temporal Test 2014-2015 (N=1,064)","R2 = 0.9438, MAE = 0.9387 t/ha",Empirical P10-P90 PICP = 66.4% (Rice: 63.6%),0.0436 ms,55.515
+Irrigation & NPK Policy,"DQN (Stable-Baselines3, Sim-MDP)",240 Unseen Episodes (3x80),"Reward = 9.4998 (t=11.84, p=1.66e-28 vs Fixed Cal.)","Yield Idx = 0.8895, -38.5% Leaching",0.2167 ms,0.106
+Plant Disease (Primary),EfficientNet-B0 + Grad-CAM,"Held-Out Test (N=497, 50 Cls)","Acc = 83.10%, Macro F1 = 82.89%","Top-3 Acc = 96.78%, Stage 0 OOD Recall = 100.0%",40.81 ms,15.806
+Plant Disease (Edge),MobileNetV3-Large + Grad-CAM,"Held-Out Test (N=497, 50 Cls)","Acc = 83.30%, Macro F1 = 83.24%",34.8% faster CPU; Dual-CNN Ensemble = 86.12%,26.61 ms,16.463
+Dual-CNN Consensus Mode,Soft-Voting + Agreement Gate,Consensus Subset (409/497),Consensus Acc = 92.67%,Flags 17.7% ambiguous cases for officer review,67.42 ms,32.27

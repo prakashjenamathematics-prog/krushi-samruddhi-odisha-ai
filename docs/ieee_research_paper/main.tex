@@ -1,0 +1,374 @@
+\documentclass[conference]{IEEEtran}
+
+% ============================================================================
+% STANDARD IEEE PACKAGES (FAST, RELIABLE OVERLEAF COMPILATION — ZERO TIKZ BUGS)
+% ============================================================================
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{balance}
+\usepackage[hidelinks]{hyperref}
+
+% Auto-find PNGs whether uploaded inside figures/ OR directly in Overleaf root!
+\graphicspath{{./}{figures/}}
+
+% Balanced IEEE float spacing calibrated strictly to 6 two-column pages
+\setlength{\textfloatsep}{6pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{6pt plus 1.5pt minus 1.5pt}
+\setlength{\intextsep}{5pt plus 1.5pt minus 1.5pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{0pt}
+
+\begin{document}
+
+% ============================================================================
+% TITLE & AUTHORS (IEEE CONFERENCE FORMAT)
+% ============================================================================
+\title{Krushi Samruddhi Odisha AI: Village-Level Bilingual Agricultural Decision Support Combining Quantile Yield Estimation, Simulation-Based RL, and Consensus Dual-CNN Leaf Screening}
+
+\author{
+\IEEEauthorblockN{Prakash Jena}
+\IEEEauthorblockA{\textit{Dept. of Master of Computer Applications}\\
+\textit{School of Information Science}\\
+\textit{Presidency University, Bengaluru, India}\\
+Reg. No.: 20252MCA0019}
+\and
+\IEEEauthorblockN{Mr. Suhel Khan}
+\IEEEauthorblockA{\textit{Assistant Professor}\\
+\textit{Dept. of Master of Computer Applications}\\
+\textit{School of Information Science}\\
+\textit{Presidency University, Bengaluru, India}}
+}
+
+\maketitle
+
+% ============================================================================
+% ABSTRACT & INDEX TERMS
+% ============================================================================
+\begin{abstract}
+Farmers across Odisha rely on seasonal weather cues, soil conditions, and timely pest checks to protect paddy, pulse, oilseed, and vegetable harvests. Most existing digital portals stop at district averages, publish in English alone, or run isolated models without explaining uncertainty or screening invalid inputs. We designed and tested \emph{Krushi Samruddhi Odisha AI}, a bilingual (Odia and English) web platform linking all 30 districts, 318 blocks, 7,283 Gram Panchayats, and 49,413 villages of Odisha with 53,025 Survey of India village boundaries in \texttt{EPSG:4326}. On top of live weather and soil-temperature feeds, three learning modules were evaluated under strict leakage controls: (i) an XGBoost crop-yield model with $P_{10}$--$P_{90}$ quantile bounds trained on 13,517 historical Odisha records (1997--2015), reaching $R^{2}=0.9438$ and $\mathrm{MAE}=0.9387\text{ t/ha}$ ($0.6132\text{ t/ha}$ on rice) on unseen 2014--2015 data; (ii) a Deep Q-Network (DQN) irrigation and fertilizer policy tested over 240 unseen episodes in an FAO-56 soil-water simulation, improving mean reward from $1.65$ to $9.50$ (Welch's $t=11.84$, $p=1.66\times 10^{-28}$) while cutting simulated nitrate leaching by $38.5\%$; and (iii) parallel EfficientNet-B0 ($83.10\%$) and MobileNetV3-Large ($83.30\%$, $26.6\text{ ms}$ CPU) leaf classifiers across 50 classes. Soft-voting lifts accuracy to $86.12\%$, while requiring both networks to agree raises accuracy to $92.67\%$ on $82.3\%$ of leaves against $55.68\%$ on disagreements, backed by Grad-CAM overlays and an offline Stage~0 leaf filter with $100.0\%$ real-leaf recall.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Smart agriculture, Odisha village GIS, quantile XGBoost, reinforcement learning, dual-CNN ensemble, Grad-CAM, out-of-distribution filtering, bilingual decision support.
+\end{IEEEkeywords}
+
+% ============================================================================
+% SECTION I: INTRODUCTION
+% ============================================================================
+\section{Introduction}
+Over six out of ten residents in Odisha depend directly on farming across 30 revenue districts and 10 agro-climatic zones mapped by the Odisha University of Agriculture and Technology (OUAT) \cite{ouat}. Growing conditions change sharply over short distances: deltaic alluvial tracts near the Bay of Bengal face cyclonic rain and standing water, whereas upland plateaus in western and southern districts deal with shallow lateritic soils and mid-season dry spells. Smallholders cultivating rice, green gram, black gram, groundnut, mustard, potato, and vegetables make frequent field choices about sowing dates, canal or pump irrigation, split urea doses, and fungicide sprays.
+
+Even with widespread smartphone use in rural blocks, practical digital advice remains scattered. Weather agencies issue district bulletins mostly in English. Revenue village polygons sit inside specialized desktop GIS files rather than browser maps. Academic crop-yield notebooks rarely communicate downside error ranges to growers. Leaf-disease mobile apps run closed-set neural networks that assign a disease name even when a user accidentally uploads a screenshot, a building, or a selfie. Requiring account passwords before showing basic weather or crop screens also pushes rural users away.
+
+We built \emph{Krushi Samruddhi Odisha AI} to bring village-level spatial records, live weather, and three audited learning engines into one open Odia-and-English web application while keeping officer workflows behind role-based login. Our work makes four grounded contributions:
+\begin{enumerate}
+    \item \textbf{Village-Scale Bilingual GIS Stack:} An 18-table \texttt{utf8mb4} MySQL~8.0 database covering 30 districts, 318 blocks, 7,283 Gram Panchayats, and 49,413 villages (49,250 Census~2011 codes; 48,749 verified coordinates) paired with 53,025 Survey of India polygons indexed in $O(1)$ time via 50,578 LGD keys.
+    \item \textbf{Chronological Yield \& Quantile Evaluation:} A time-ordered split (training up to 2011, validation 2012--2013, testing 2014--2015) across 13,517 Odisha yield-weather rows \cite{des,nasa}, comparing four models and checking empirical $P_{10}$--$P_{90}$ interval coverage.
+    \item \textbf{Transparent Simulation RL Benchmark:} An FAO-56-style 9-state, 8-action crop-water-nutrient simulator comparing A2C, PPO, and DQN against random and calendar schedules over 240 unseen episodes, including growth-stage action inspection.
+    \item \textbf{OOD-Gated Consensus Dual-CNN Vision:} Near-duplicate-cleaned 50-class training of EfficientNet-B0 and MobileNetV3-Large with spatial Grad-CAM maps, soft-voting fusion, a reliability audit separating agreements ($92.67\%$) from disagreements ($55.68\%$), and a fast offline leaf filter.
+\end{enumerate}
+
+% ============================================================================
+% SECTION II: RELATED WORK
+% ============================================================================
+\section{Related Work}
+Research on digital farming tools generally develops along separate lines: tabular yield regression, sequential resource control, visual leaf pathology, and regional extension services.
+
+For tabular agricultural panels combining district history, crop identity, and seasonal rainfall, gradient-boosted trees such as XGBoost \cite{xgboost} handle nonlinear interactions cleanly on modest hardware. A recurring flaw in regional yield papers, however, is splitting multi-year tables at random; doing so leaks same-year regional weather shocks from future test rows into training folds. Point forecasts also hide seasonal variance unless paired with quantile regression \cite{quantile} that outputs lower and upper harvest estimates.
+
+Water and nitrogen scheduling traditionally follows the FAO-56 crop-coefficient water balance \cite{fao56}. Several recent studies cast decadal irrigation decisions as a Markov Decision Process solved with DQN \cite{dqn}, PPO \cite{ppo}, or A2C in Stable-Baselines3 \cite{sb3}. Running untried exploration policies on real smallholder plots risks crop loss, so documented soil-water simulators remain the accepted first benchmark provided authors clearly label outputs as simulation-based rather than field-trial validated.
+
+In automated plant pathology, compact ImageNet transfer models---especially EfficientNet-B0 \cite{effnet} and MobileNetV3-Large \cite{mobilenet}---deliver strong multi-class accuracy on CPU hardware \cite{plantvillage,plantdoc}. Gradient-weighted Class Activation Mapping (Grad-CAM) \cite{gradcam} highlights which leaf spots drove a prediction, helping extension officers check biological plausibility. Still, two field hazards persist: near-duplicate leaf photographs split across train and test folders can inflate scores, and unguarded softmax heads misclassify non-plant images with high confidence.
+
+Within India, Meghdoot distributes useful district agromet advisories and Odisha's Ama Krushi helpline (155333) offers trusted Odia voice support. What remains scarce is a single open platform that links village-boundary GIS, live $0\text{ cm}$ soil temperature, uncertainty-aware yield forecasting, simulation RL advice, OOD-screened dual-CNN leaf checks, and Odia tool-backed chat.
+
+% ============================================================================
+% SECTION III: SYSTEM ARCHITECTURE AND SPATIAL DATA
+% ============================================================================
+\section{System Architecture and Spatial Data}
+
+\subsection{Layered Platform Design}
+Fig.~\ref{fig:arch} outlines the four-tier design of our web platform. The client layer runs React~19 and Vite~8 with \texttt{react-i18next}, letting citizens switch instantly between Odia and English (100\% verified JSON key parity), inspect Leaflet \texttt{EPSG:4326} maps \cite{leaflet}, and view Recharts weather curves without signing in. The API layer organizes 14 Flask blueprints \cite{flask} enforcing CORS, input bounds, PBKDF2-SHA256 password hashing, HS256 JWT authentication, four-role access control (Administrator, Agricultural Officer, Researcher, Farmer), foreign-key deletion protection (HTTP~409), and activity audit logs.
+
+The compute layer loads the XGBoost quantile bundle, DQN checkpoint, dual-CNN classifiers, Grad-CAM hooks, vectorized shapefile transformer, and parallel-thread tool runner for SATHI (our bilingual chat assistant) lazily under thread locks. Persistence relies on 18 normalized \texttt{utf8mb4} MySQL~8.0 tables backed by Open-Meteo \cite{openmeteo} (60-minute cache), ISRIC SoilGrids~v2 \cite{soilgrids}, and optional server-side Gemini Flash verification with deterministic offline fallback.
+
+% Single-Column IEEE Figure (Fig. 1)
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.94\columnwidth]{fig1_system_architecture.png}
+\caption{Four-layer software, geospatial, and AI architecture of Krushi Samruddhi Odisha AI.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Survey of India Geospatial Indexing \& Experimental Data}
+Survey of India Odisha village boundaries (\texttt{ODISHA.shp}, 53,025 polygons) \cite{soi} use a metric Lambert Conformal Conic projection. Linear scans across 53k records per browser click caused multi-second delays during early tests. We eliminated this bottleneck by pre-building a 50,578-key JSON LGD-to-record index, reprojecting all polygon vertices per shape in one vectorized \texttt{pyproj} call into \texttt{EPSG:4326}, repairing invalid rings via Shapely \texttt{make\_valid}, and caching the 400 most recent polygons in memory. GPS snapping locates the closest village across 48,749 centroids in under $15\text{ ms}$ via expanding bounding-box SQL filters ($0.12^\circ \rightarrow 0.35^\circ \rightarrow 1.0^\circ$). Table~\ref{tab:data} lists all datasets and validation splits used in our experiments.
+
+% Double-Column IEEE Table (Table I)
+\begin{table*}[!t]
+\centering
+\caption{Datasets, Administrative Scale, and Leakage-Free Validation Splits Evaluated in This Study}
+\label{tab:data}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llll}
+\toprule
+\textbf{Module} & \textbf{Data Source} & \textbf{Scale / Observations} & \textbf{Validation \& Integrity Rule} \\
+\midrule
+Admin \& GIS Master & Odisha LGD + Census 2011 + \texttt{ODISHA.shp} & 30 Dist, 318 Blk, 7,283 GP, 49,413 Villages; 53,025 Polys & 100\% Odia/EN parity; $O(1)$ LGD index (50,578 keys) \\
+Crop Yield (ML) & India DES APY (1997--2015) + NASA POWER & 13,517 audited rows (39 crops, 6 seasons, 10 OUAT zones) & Strict temporal: Train 11,321 ($\le$2011), Val 1,132, Test 1,064 \\
+Resource Policy (RL) & \texttt{OdishaCropManagementEnv} (FAO-56 MDP) & 9D state, 8 actions, 10 steps; 45k train steps/seed & Simulation-based: 240 unseen episodes ($3\text{ seeds}\times 80$) \\
+Leaf Pathology (DL) & PlantVillage + PlantDoc + RiceLeafDiseaseBD & 50 canonical classes (15 crops, 6 Rice); $224\times 224$ RGB & Near-duplicate safe: Train 1,800, Val 500, Test 497 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+% ============================================================================
+% SECTION IV: METHODOLOGY
+% ============================================================================
+\section{Methodology}
+
+\subsection{Time-Ordered Crop Yield \& Quantile Modeling}
+Starting from 13,575 Odisha DES Area-Production-Yield rows (1997--2015), we dropped 51 records lacking production figures and 7 extreme physical anomalies ($>2.5\times Q_{99}$ or $>120\text{ t/ha}$), retaining 13,517 rows joined with NASA POWER MERRA-2 seasonal rainfall, temperature statistics, and rainy-day counts at all 30 district centroids. To prevent future weather from leaking into historical features, expanding district-crop priors use strictly earlier years $\tau < t$:
+\begin{equation}
+\bar{y}^{\text{hist}}_{d,c,t} = \frac{1}{|\{\tau < t\}|} \sum_{\tau < t} y_{d,c,\tau},
+\end{equation}
+and seasonal rainfall anomalies reference pre-2012 training averages only. Four categorical variables (district, crop, season, OUAT zone) are one-hot encoded and 12 numerical covariates (including $\log(1+\mathrm{Area})$, coordinates, weather, and priors) are standardized.
+
+We compare a Mean Baseline, Ridge ($\alpha=5.0$), Random Forest (220 trees, depth 18), and validation-tuned XGBoost ($n_{\text{est}}=400$, depth 5, $\eta=0.05$, subsample $0.9$, $\lambda=1.0$). To give growers a practical harvest range, two extra XGBoost models minimize the asymmetric pinball loss at $\alpha \in \{0.10, 0.90\}$:
+\begin{equation}
+\mathcal{L}_{\alpha}(y, \hat{y}) = \max\bigl(\alpha(y - \hat{y}),\, (\alpha - 1)(y - \hat{y})\bigr).
+\end{equation}
+We audit the resulting $P_{10}$--$P_{90}$ intervals on unseen 2014--2015 records using Prediction Interval Coverage Probability (PICP) and Mean Prediction Interval Width (MPIW):
+\begin{align}
+\mathrm{PICP} &= \frac{1}{N}\sum_{i=1}^{N}\mathbb{I}\!\left(\hat{y}^{(0.10)}_{i} \le y_i \le \hat{y}^{(0.90)}_{i}\right), \\
+\mathrm{MPIW} &= \frac{1}{N}\sum_{i=1}^{N}\!\left(\hat{y}^{(0.90)}_{i}-\hat{y}^{(0.10)}_{i}\right).
+\end{align}
+
+\subsection{FAO-56 Simulation MDP for Irrigation \& NPK Control}
+We implemented a 10-step (100-day) Gymnasium simulator (\texttt{OdishaCropManagementEnv}) covering 6 Odisha crop profiles (Rice, Maize, Pulses, Groundnut, Potato, Vegetables) and 4 soil retention levels (Sandy Loam $0.60$, Red Lateritic $0.72$, Alluvial $0.85$, Black Clay $0.94$). At step $t$, the agent observes a normalized vector $s_t \in [0,1]^9$ (crop, stage, soil moisture, forecast rain, temperature, soil retention, irrigation flag, nutrient level, cumulative water used) and chooses among 8 actions: $A_0$ rainfed conservation, $A_1$--$A_3$ irrigation ($20, 40, 65\text{ mm}$), $A_4$ split NPK only, $A_5$--$A_6$ combined irrigation + NPK, and $A_7$ field drainage with mulching.
+
+Root-zone moisture updates combine stage-specific evapotranspiration $ET_c = K_c(\text{stage}) ET_0$, mulching conservation ($0.82\times$), and drainage relief under heavy rain. Applying fertilizer ($u^{\text{NPK}}_t > 0$) when total 10-day water exceeds $85\text{ mm}$ causes $65\%$ nitrate leaching ($L_t$). Each step scores crop health $h_{t+1}$ against water pumping, fertilizer cost, leaching, moisture/waterlogging stress ($\psi_t$), and infeasible pumping ($\xi_t$):
+\begin{align}
+r_t &= 2.5(h_{t+1}-0.55) - 0.0045\,u^{\text{H}_2\text{O}}_t - 0.32\,u^{\text{NPK}}_t \notag \\
+    &\quad - 0.85\,L_t - 0.55\,\psi_t - \xi_t,
+\end{align}
+plus a harvest bonus $4.0 \cdot Y_{\text{idx}}$ at $t=10$. PPO, DQN, and A2C (MLP policies, $\gamma=0.98$) train for $45{,}000$ steps across seeds $\{42, 101\}$ and are evaluated deterministically on 240 unseen episodes ($3\text{ seeds}\times 80$).
+
+\subsection{Dual-CNN Transfer Learning, Grad-CAM \& Stage~0 OOD Filter}
+Multi-source leaf images were unified into 50 canonical \texttt{Crop | Disease} labels (15 crops, including 6 Rice classes) after perceptual-hash near-duplicate pruning so augmented twins never straddle train and test splits (Train 1,800, Val 500, Test 497 at $224\times 224$ RGB). Both \texttt{efficientnet\_b0} and \texttt{mobilenetv3\_large\_100} train in two stages with label smoothing ($0.05$): 3 warmup epochs on the head ($\text{AdamW}$, $\text{lr}=2.5\times 10^{-3}$) followed by 4 fine-tuning epochs on \texttt{blocks.4--6} ($\text{lr}=4\times 10^{-4}$, cosine decay).
+
+At inference, both backbones evaluate every leaf in parallel, producing soft-voting probabilities $\mathbf{p}_{\text{ens}} = \frac{1}{2}(\mathbf{p}_{\text{eff}}+\mathbf{p}_{\text{mob}})$ and an agreement flag $\mathbb{I}(\arg\max \mathbf{p}_{\text{eff}}=\arg\max \mathbf{p}_{\text{mob}})$. Spatial Grad-CAM maps hook \texttt{conv\_head} on EfficientNet-B0 and \texttt{blocks[-1]} on MobileNetV3-Large (because MobileNetV3's \texttt{conv\_head} follows global pooling and loses spatial resolution).
+
+During early testing, uploading a university group photo caused the unguarded CNN to return a confident leaf-spot verdict. To block such errors offline, Stage~0 runs a calibrated HSV foliar filter measuring green chlorophyll pixels ($H\in[50^\circ,170^\circ], S\ge 0.12, G\ge B+4$) and chlorotic yellow-olive pixels ($H\in[35^\circ,50^\circ), S\ge 0.28, G\ge 0.72R, G-B\ge 24$, excluding skin and beige wall hues) over both the whole image and central $60\%$ crop, paired with flat-UI detection and word-boundary ImageNet-1K MobileNetV3 object screening.
+
+% ============================================================================
+% SECTION V: EXPERIMENTAL RESULTS AND DISCUSSION
+% ============================================================================
+\section{Experimental Results and Discussion}
+
+\subsection{Crop Yield Forecasting \& Uncertainty Calibration}
+Table~\ref{tab:yield} and Fig.~\ref{fig:yield_res} report strict temporal-split performance on all 1,064 unseen 2014--2015 district-crop observations. All learned regressors cut error by over $83\%$ compared with the Mean Baseline ($\mathrm{MAE}=5.6552\text{ t/ha}$). Ridge ($R^2=0.9550$) and Random Forest ($\mathrm{MAE}=0.8799\text{ t/ha}$) obtain slightly lower test RMSE, whereas XGBoost maintains strong point accuracy ($\mathrm{MAE}=0.9387\text{ t/ha}, R^2=0.9438$, $0.0436\text{ ms}$/sample) aligned tightly along the $y=x$ diagonal across both pulses and high-yield sugarcane (Fig.~\ref{fig:yield_res}(a)--(b)) while supplying $P_{10}$--$P_{90}$ harvest ranges.
+
+% Single-Column IEEE Table (Table II)
+\begin{table}[!t]
+\centering
+\caption{Temporal-Split Yield Benchmarks (Val 2012--13; Test 2014--15, $N=1{,}064$)}
+\label{tab:yield}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{Val MAE} & \textbf{Test MAE} & \textbf{Test RMSE} & \textbf{Test $R^2$} & \textbf{Bounds} \\
+\midrule
+Mean Baseline & 5.846 & 5.655 & 13.486 & $-0.005$ & Point \\
+Ridge Regression & 1.124 & 0.961 & 2.854 & 0.955 & Point \\
+Random Forest & 1.108 & 0.880 & 2.910 & 0.953 & Point \\
+\textbf{XGBoost (+ Quant.)} & \textbf{1.120} & \textbf{0.939} & \textbf{3.189} & \textbf{0.944} & \textbf{$P_{10}$--$P_{90}$} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% Double-Column IEEE Figure (Fig. 2)
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.90\textwidth]{fig2_yield_benchmark.png}
+\caption{Temporal crop-yield evaluation on unseen 2014--2015 Odisha records ($N=1{,}064$): (a)~overall Test MAE and $R^2$ across four models; (b)~actual versus predicted yields on symlog scale ($R^2=0.9438$); (c)~empirical $P_{10}$--$P_{90}$ uncertainty band on held-out Rice observations ($\mathrm{PICP}=63.6\%$).}
+\label{fig:yield_res}
+\end{figure*}
+
+Focusing on Odisha's staple crop, held-out Rice error drops to $\mathrm{MAE}=0.6132\text{ t/ha}$ ($N=154$), ranging from $0.328\text{ t/ha}$ (South Eastern Ghat) to $0.790\text{ t/ha}$ (North Western Plateau) across all 10 OUAT zones. Auditing calibration directly on unseen years (Fig.~\ref{fig:yield_res}(c)) exposes empirical $P_{10}$--$P_{90}$ coverage of $\mathrm{PICP}=66.35\%$ ($\mathrm{MPIW}=1.964\text{ t/ha}$) overall and $63.64\%$ on Rice---narrower than the nominal $80\%$ target because 2015 drought anomalies shifted yields beyond pre-2012 dispersion. Reporting this honest under-coverage shows why split-conformal recalibration belongs in future updates.
+
+\subsection{Simulation-Based RL Resource Scheduling}
+Table~\ref{tab:rl} and Fig.~\ref{fig:rl_res} summarize 240-episode multi-seed evaluations across five policies. All RL agents outperform fixed-calendar schedules by wide margins. \textbf{DQN} achieves the strongest multi-objective balance: highest mean reward ($9.4998$ vs.\ $1.6455$ for Fixed Calendar, Welch's $t=11.84$, $p=1.66\times 10^{-28}$), highest yield index ($0.8895$), $9.8\%$ lower irrigation usage ($166.81$ vs.\ $185.00\text{ mm}$), more than double water-use efficiency ($0.5625$ vs.\ $0.2514$), and a \textbf{$38.5\%$ drop in simulated nitrate leaching} ($0.233$ vs.\ $0.379$ events/season, far below A2C's $0.646$ and PPO's $0.442$).
+
+% Double-Column IEEE Table (Table III)
+\begin{table*}[!t]
+\centering
+\caption{Simulation-Based Reinforcement Learning Policy Benchmarks Over 240 Unseen Episodes ($3\text{ Seeds}\times 80$)}
+\label{tab:rl}
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Policy} & \textbf{Mean Reward} & \textbf{Seed Std} & \textbf{Yield Index} & \textbf{Water (mm)} & \textbf{NPK Units} & \textbf{Leaching Events} & \textbf{Water Efficiency} \\
+\midrule
+Random Policy & 0.9799 & 0.7846 & 0.5590 & 177.29 & 1.276 & 0.487 & 0.3059 \\
+Fixed Calendar Baseline & 1.6455 & 0.5560 & 0.4939 & 185.00 & 0.840 & 0.379 & 0.2514 \\
+A2C (Stable-Baselines3) & 8.3920 & 0.8052 & 0.8795 & 153.83 & 3.585 & 0.646 & 0.5843 \\
+PPO (Stable-Baselines3) & 9.3185 & 0.7898 & 0.8812 & 185.44 & 1.950 & 0.442 & 0.5385 \\
+\textbf{DQN (Champion)} & \textbf{9.4998} & \textbf{0.8147} & \textbf{0.8895} & \textbf{166.81} & \textbf{2.263} & \textbf{0.233} & \textbf{0.5625} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+% Double-Column IEEE Figure (Fig. 3)
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.90\textwidth]{fig3_rl_policy_analysis.png}
+\caption{Simulation RL policy inspection ($N=240$ unseen episodes): (a)~Champion DQN action-frequency heatmap across crop growth stages $S_0$--$S_4$; (b)~live 100-day monsoon Rice root-zone moisture trajectory comparing DQN ($\text{Yield}=1.00$) against Fixed Calendar ($\text{Yield}=0.30$).}
+\label{fig:rl_res}
+\end{figure*}
+
+Inspecting action frequencies across growth stages (Fig.~\ref{fig:rl_res}(a)) shows that DQN learned sensible field behavior without scripted rules. At Nursery ($S_0$), $95.0\%$ of selections supply basal nutrition ($A_4$: $52.7\%$, $A_5$--$A_6$: $42.3\%$). Through Tillering and Flowering ($S_1$--$S_2$), the policy balances water-only and split NPK actions against forecast rain. By Maturity ($S_4$), $41.2\%$ of decisions shift to water conservation ($A_0$: $18.1\%$) and drainage/mulching ($A_7$: $23.1\%$), mirroring pre-harvest paddy drying. In a live 100-day monsoon Rice rollout (Fig.~\ref{fig:rl_res}(b)), DQN stabilizes root-zone moisture near the $55\%$--$88\%$ target band ($\text{Yield}=1.00$) and triggers $A_7$ drainage ahead of late-season rain, whereas the Fixed Calendar collapses under dry-spell stress ($\text{Yield}=0.30$).
+
+\subsection{Dual-CNN Leaf Screening, Consensus Audit \& Grad-CAM}
+Table~\ref{tab:dl_master} and Fig.~\ref{fig:cnn_res} summarize 50-class held-out test performance ($N=497$) together with system latencies and disk footprints across all deployed modules. Two-phase training (Fig.~\ref{fig:cnn_res}(a)--(b)) cuts cross-entropy loss steadily after unfreezing \texttt{blocks.4--6} at epoch~4, with standalone MobileNetV3-Large ($83.30\%$, $26.61\text{ ms}$) edging out EfficientNet-B0 ($83.10\%$, $40.81\text{ ms}$) while running $34.8\%$ faster on CPU.
+
+Running both architectures together uncovers two practical benefits for field deployment (Fig.~\ref{fig:cnn_res}(c)):
+\begin{enumerate}
+    \item \textbf{Soft-Voting Ensemble Boost:} Averaging posteriors raises Top-1 accuracy by \textbf{$+2.82$ percentage points} to $86.12\%$ (Macro F1 $=86.05\%$, Top-3 $=96.38\%$), confirming that the two backbones make complementary errors.
+    \item \textbf{Consensus Reliability Separation:} Both models predict the exact same class on $82.3\%$ of test leaves ($409/497$), where accuracy jumps to \textbf{$92.67\%$} (Macro F1 $=90.16\%$). On the remaining $17.7\%$ where they disagree ($88/497$), accuracy falls to $55.68\%$---a \textbf{$+37.0$ percentage point} separation that cleanly flags uncertain leaves for Gemini Vision review or Block Agricultural Officer inspection.
+\end{enumerate}
+
+% Double-Column IEEE Table (Table IV)
+\begin{table*}[!t]
+\centering
+\caption{50-Class Leaf Pathology ($N=497$), Dual-CNN Consensus Audit, and Cross-Module Deployment Footprint}
+\label{tab:dl_master}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Task / Model} & \textbf{Evaluation Basis} & \textbf{Primary Accuracy / Metric} & \textbf{Secondary / Safety Metric} & \textbf{CPU Latency} & \textbf{Size (MB)} \\
+\midrule
+EfficientNet-B0 (\texttt{timm}) & Held-Out Test ($N=497$, 50 Cls) & Top-1 $=83.10\%$, F1 $=82.89\%$ & Top-3 $=96.78\%$, OOD Recall $=100\%$ & 40.81 ms & 15.81 \\
+MobileNetV3-Large (\texttt{timm}) & Held-Out Test ($N=497$, 50 Cls) & Top-1 $=83.30\%$, F1 $=83.24\%$ & $34.8\%$ faster CPU edge backbone & 26.61 ms & 16.46 \\
+\textbf{Dual-CNN Soft-Voting} & Held-Out Test ($N=497$, 50 Cls) & \textbf{Top-1 $=86.12\%$, F1 $=86.05\%$} & Top-3 $=96.38\%$ ($+2.82\text{ pp}$ gain) & 67.42 ms & 32.27 \\
+\textbf{Dual-CNN Consensus Gate} & Agreed Subset ($409/497$, $82.3\%$) & \textbf{Agree Acc $=92.67\%$, F1 $=90.16\%$} & Disagree $=55.68\%$ ($+37.0\text{ pp}$ gap) & 67.42 ms & 32.27 \\
+\midrule
+XGBoost Yield + $P_{10}/P_{90}$ & Temporal Test 2014--15 ($N=1{,}064$) & $R^2=0.9438$, $\mathrm{MAE}=0.9387$ & Rice $\mathrm{MAE}=0.613$; PICP $=66.4\%$ & 0.044 ms & 55.52 \\
+DQN RL Policy (Simulation) & 240 Unseen Episodes ($3\times 80$) & Reward $=9.4998$ ($p=1.66\times 10^{-28}$) & Yield Idx $=0.890$; $-38.5\%$ Leaching & 0.217 ms & 0.11 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+% Double-Column IEEE Figure (Fig. 4)
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.90\textwidth]{fig4_cnn_training_consensus.png}
+\caption{Dual-CNN leaf disease experiments ($N=497$, 50 classes): (a)~two-phase cross-entropy loss showing block unfreezing after epoch~3; (b)~validation accuracy curves; (c)~held-out accuracy gain from soft-voting ($86.1\%$) and consensus gating ($92.7\%$ vs.\ $55.7\%$ on disagreements).}
+\label{fig:cnn_res}
+\end{figure*}
+
+Across the 15 crops, ensemble Macro F1 reaches $97.6\%$--$100.0\%$ on eight fruit/vegetable crops, $89.08\%$ on Potato, and $86.08\%$ on 11-class Tomato (up from $77.38\%$ on EfficientNet-B0 alone). Field-captured Odisha Rice diseases (Fig.~\ref{fig:rice_cm}(a), $63.92\%$ Macro F1 across 6 classes) remain the main challenge: Rice Tungro reaches $1.00$ recall and Healthy, Leaf Smut, and Sheath Blight reach $0.70$ each, while visually similar necrotic spots cause confusion between Blast, Brown Spot, and Leaf Smut.
+
+% Double-Column IEEE Figure (Fig. 5)
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.90\textwidth]{fig5_rice_cm_and_gradcam.png}
+\caption{Odisha priority Rice pathology audit: (a)~row-normalized $6\times 6$ held-out confusion matrix (Dual-CNN Soft-Voting Ensemble); (b)~real Grad-CAM visual saliency maps on held-out Rice Tungro and Rice Sheath Blight leaves confirming lesion-focused localization.}
+\label{fig:rice_cm}
+\end{figure*}
+
+Spatial Grad-CAM overlays on held-out Odisha Rice leaves (Fig.~\ref{fig:rice_cm}(b)) confirm that both EfficientNet-B0 and MobileNetV3-Large localize yellow-orange Tungro discoloration ($96.2\%$ / $98.7\%$) and pale Sheath Blight lesion strips ($99.6\%$ / $97.6\%$) rather than background paddy foliage. Testing the Stage~0 foliar gatekeeper across all 497 held-out real leaves verified \textbf{$100.0\%$ real-leaf recall} above the $5\%$ organic foliar floor, alongside $100.0\%$ rejection across 150 non-leaf controls (flat UI screens, skin/wall hues, and dark metallic textures). Finally, the end-to-end backend, GIS, AI, SATHI, report export, and Odia/English localization suite passed all 11/11 automated \texttt{pytest} integration checks.
+
+% ============================================================================
+% SECTION VI: LIMITATIONS AND SAFE DEPLOYMENT
+% ============================================================================
+\section{Limitations and Safe Deployment}
+Three honest constraints frame our current system. First, audited Odisha DES APY crop series stop at 2015; refreshing the panel with post-2016 releases and applying split-conformal calibration will close the gap between empirical ($66.4\%$) and nominal ($80\%$) quantile intervals. Second, our DQN resource policy is validated inside an FAO-56 simulator rather than physical field plots, so every UI card and JSON payload flags it explicitly as a \emph{Simulation-Based RL Model}. Third, harsh sunlight glare, blur, and overlapping rice lesion symptoms still limit single-photo accuracy; the interface therefore instructs farmers to confirm chemical sprays with Block Agricultural Officers, Krishi Vigyan Kendras (KVKs), or Odisha's Ama Krushi helpline (155333).
+
+% ============================================================================
+% SECTION VII: CONCLUSION AND FUTURE WORK
+% ============================================================================
+\section{Conclusion and Future Work}
+We demonstrated through \emph{Krushi Samruddhi Odisha AI} that village-scale Survey of India GIS, full Odia/English usability, and three audited learning engines can operate together on CPU hardware across all 49,413 villages of Odisha. Under strict leakage controls, XGBoost reached $R^2=0.9438$ ($0.613\text{ t/ha}$ Rice MAE), simulation-based DQN cut nitrate leaching by $38.5\%$ ($p=1.66\times 10^{-28}$), Dual-CNN soft-voting lifted 50-class accuracy to $86.12\%$, consensus gating isolated a $92.67\%$ high-trust subset, and Stage~0 screening retained $100.0\%$ of genuine leaves.
+
+Next steps include ONNX/TFLite MobileNetV3 edge packaging inside an offline Progressive Web App, Sentinel-2 NDVI overlays per village polygon, LoRaWAN soil-moisture telemetry, Odia voice (ASR/TTS) support for SATHI, and multi-season KVK field trials with OUAT to calibrate the RL simulator and expand Odisha rice pathology imagery.
+
+% ============================================================================
+% ACKNOWLEDGMENT
+% ============================================================================
+\section*{Acknowledgment}
+The authors thank the Department of Master of Computer Applications and School of Information Science, Presidency University, Bengaluru, for laboratory support, and acknowledge open datasets from DES (Govt.\ of India), Survey of India, NASA POWER, Open-Meteo, and ISRIC SoilGrids.
+
+% ============================================================================
+% INLINE IEEE REFERENCES (ZERO EXTERNAL .BIB NEEDED — ZERO [?] CITATIONS)
+% ============================================================================
+\balance
+\begin{thebibliography}{19}
+
+\bibitem{ouat}
+Odisha Univ. of Agriculture and Technology (OUAT) and India Meteorological Dept. (IMD), \emph{Agro-Climatic Zones and District Agro-Meteorological Advisory Services for Odisha}, Bhubaneswar, India, 2024.
+
+\bibitem{des}
+Directorate of Economics and Statistics (DES), ``District-Wise, Season-Wise Crop Production Statistics (APY),'' Ministry of Agriculture \& Farmers Welfare, Govt. of India, Open Govt. Data Platform, 2020.
+
+\bibitem{nasa}
+NASA Langley Research Center, ``Prediction Of Worldwide Energy Resources (POWER)---MERRA-2 Agroclimatology API,'' 2024. [Online]. Available: https://power.larc.nasa.gov
+
+\bibitem{xgboost}
+T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowl. Discovery Data Mining}, 2016, pp. 785--794.
+
+\bibitem{quantile}
+R. Koenker and K. F. Hallock, ``Quantile regression,'' \emph{J. Econ. Perspect.}, vol. 15, no. 4, pp. 143--156, 2001.
+
+\bibitem{fao56}
+R. G. Allen, L. S. Pereira, D. Raes, and M. Smith, \emph{Crop Evapotranspiration---Guidelines for Computing Crop Water Requirements}, FAO Irrigation and Drainage Paper 56, Rome, Italy, 1998.
+
+\bibitem{dqn}
+V. Mnih \emph{et al.}, ``Human-level control through deep reinforcement learning,'' \emph{Nature}, vol. 518, no. 7540, pp. 529--533, 2015.
+
+\bibitem{ppo}
+J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, ``Proximal policy optimization algorithms,'' \emph{arXiv:1707.06347}, 2017.
+
+\bibitem{sb3}
+A. Raffin \emph{et al.}, ``Stable-Baselines3: Reliable reinforcement learning implementations,'' \emph{J. Mach. Learn. Res.}, vol. 22, no. 268, pp. 1--8, 2021.
+
+\bibitem{effnet}
+M. Tan and Q. V. Le, ``EfficientNet: Rethinking model scaling for convolutional neural networks,'' in \emph{Proc. ICML}, PMLR 97, 2019, pp. 6105--6114.
+
+\bibitem{mobilenet}
+A. Howard \emph{et al.}, ``Searching for MobileNetV3,'' in \emph{Proc. IEEE/CVF ICCV}, 2019, pp. 1314--1324.
+
+\bibitem{plantvillage}
+S. P. Mohanty, D. P. Hughes, and M. Salath{\'e}, ``Using deep learning for image-based plant disease detection,'' \emph{Front. Plant Sci.}, vol. 7, p. 1419, 2016.
+
+\bibitem{plantdoc}
+D. Singh \emph{et al.}, ``PlantDoc: A dataset for visual plant disease detection,'' in \emph{Proc. 7th ACM IKDD CoDS \& 25th COMAD}, 2020, pp. 249--253.
+
+\bibitem{gradcam}
+R. R. Selvaraju \emph{et al.}, ``Grad-CAM: Visual explanations from deep networks via gradient-based localization,'' in \emph{Proc. IEEE ICCV}, 2017, pp. 618--626.
+
+\bibitem{soi}
+Survey of India, ``Administrative Boundary GIS Shapefile Dataset---State of Odisha (\texttt{ODISHA.shp}),'' Dept. of Science \& Technology, Govt. of India, 2023.
+
+\bibitem{openmeteo}
+Open-Meteo, ``Open-Source Weather Forecast and Soil Temperature API,'' 2025. [Online]. Available: https://open-meteo.com
+
+\bibitem{soilgrids}
+L. Poggio \emph{et al.}, ``SoilGrids 2.0: Producing soil information for the globe with quantified spatial uncertainty,'' \emph{SOIL}, vol. 7, pp. 217--240, 2021.
+
+\bibitem{leaflet}
+V. Agafonkin, ``Leaflet: Open-Source JavaScript Library for Interactive Maps,'' 2024. [Online]. Available: https://leafletjs.com
+
+\bibitem{flask}
+Pallets Projects, ``Flask Web Development Framework Documentation,'' 2025. [Online]. Available: https://flask.palletsprojects.com
+
+\end{thebibliography}
+
+\end{document}

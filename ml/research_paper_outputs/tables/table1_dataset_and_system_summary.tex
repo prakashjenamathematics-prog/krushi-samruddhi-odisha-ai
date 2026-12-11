@@ -1,0 +1,17 @@
+\begin{table}[htbp]
+\centering
+\caption{Summary of Multi-Modal Datasets, Geospatial Scale, and Leakage-Free Validation Protocols in Krushi Samruddhi Odisha AI.}
+\label{tab:dataset_summary}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llll}
+\toprule
+Subsystem & Primary Data Source & Scale / Samples & Validation / Split Protocol \\
+\midrule
+Administrative \& GIS Master & Odisha LGD + Census 2011 + Survey of India ODISHA.shp & 30 Dist, 318 Blk, 7,283 GP, 49,413 Villages; 53,025 Polygons & 100\% Odia/EN parity; O(1) LGD index (50,578 keys); EPSG:4326 \\
+Crop Yield Estimation (ML) & India DES APY (Odisha 1997-2015) + NASA POWER MERRA-2 & 13,517 audited rows (39 crops, 6 seasons) & Temporal Split: Train 11,321 (<=2011), Val 1,132, Test 1,064 \\
+Resource Optimization (RL) & OdishaCropManagementEnv (FAO-56 Agro-MDP Simulation) & 9D State, 8 Actions, 10-Step Cycle; 45,000 steps/seed & Simulation-Based: 240 unseen episodes (3 seeds x 80 episodes) \\
+Plant Disease Vision (DL) & Audited PlantVillage + PlantDoc + RiceLeafDiseaseBD & 50 canonical classes (15 crops, 6 Rice classes); 224x224 RGB & Near-dup leakage-safe split: Train 1,800, Val 500, Test 497 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}

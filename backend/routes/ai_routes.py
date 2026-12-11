@@ -1,8 +1,8 @@
 import json
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy import text
+from pymongo import ASCENDING, DESCENDING
 
-from database import engine
+from database import clean_doc, db
 from project_paths import PROJECT_DIR
 from services.ai_service import (
     get_model_registry_dashboard,
@@ -31,8 +31,10 @@ def predict_yield():
 def yield_metadata():
     rep_path = PROJECT_DIR / "ml" / "yield_prediction" / "artifacts" / "yield_evaluation_report.json"
     report = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.exists() else None
-    with engine.connect() as conn:
-        crops = [r[0] for r in conn.execute(text("SELECT crop_name_en FROM crops ORDER BY crop_name_en")).all()]
+    crops = [
+        r["crop_name_en"]
+        for r in db["crops"].find({}, {"_id": 0, "crop_name_en": 1}).sort("crop_name_en", ASCENDING)
+    ]
     return jsonify({
         "status": "success",
         "supported_crops": crops,
@@ -43,27 +45,16 @@ def yield_metadata():
 
 @ai_bp.route("/predict/yield/history", methods=["GET"])
 def yield_history():
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT yp.prediction_id, yp.crop_name, yp.crop_season, yp.cultivated_area_ha,
-                       yp.rainfall_mm, yp.temperature_c, yp.predicted_yield_t_ha, yp.predicted_total_tonnes,
-                       yp.uncertainty_low_t_ha, yp.uncertainty_high_t_ha, yp.model_version, yp.created_at,
-                       d.district_name_en, d.district_name_or, v.village_name_en
-                FROM yield_predictions yp
-                LEFT JOIN districts d ON yp.district_id = d.district_id
-                LEFT JOIN villages v ON yp.village_id = v.village_id
-                ORDER BY yp.created_at DESC
-            """)
-        ).mappings().all()
-
+    rows = list(
+        db["yield_predictions"]
+        .find({}, {"_id": 0})
+        .sort("created_at", DESCENDING)
+    )
     out = []
     for r in rows:
-        item = dict(r)
+        item = clean_doc(r, iso_dates=True)
         for k, v in list(item.items()):
-            if hasattr(v, "isoformat"):
-                item[k] = v.isoformat()
-            elif hasattr(v, "__float__") and k != "prediction_id":
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and k not in ("prediction_id", "village_id", "district_id", "user_id"):
                 item[k] = float(v)
         out.append(item)
     return jsonify({"status": "success", "count": len(out), "data": out})
@@ -76,30 +67,19 @@ def agriculture_recommendations():
     if request.method == "GET":
         rep_path = PROJECT_DIR / "ml" / "recommendation_engine" / "artifacts" / "rl_evaluation_report.json"
         report = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.exists() else None
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text("""
-                    SELECT r.recommendation_id, r.crop_name, r.growth_stage, r.soil_moisture_pct,
-                           r.rainfall_mm, r.temperature_c, r.soil_type, r.irrigation_available,
-                           r.recommended_action_code, r.recommended_action_en, r.recommended_action_or,
-                           r.reason_en, r.reason_or, r.model_name, r.model_version, r.is_simulation_based,
-                           r.created_at, v.village_name_en
-                    FROM rl_recommendations r
-                    LEFT JOIN villages v ON r.village_id = v.village_id
-                    ORDER BY r.created_at DESC
-                """)
-            ).mappings().all()
-
+        rows = list(
+            db["rl_recommendations"]
+            .find({}, {"_id": 0})
+            .sort("created_at", DESCENDING)
+        )
         hist = []
         for r in rows:
-            item = dict(r)
+            item = clean_doc(r, iso_dates=True)
             for k, v in list(item.items()):
-                if hasattr(v, "isoformat"):
-                    item[k] = v.isoformat()
-                elif hasattr(v, "__float__") and k not in ("recommendation_id", "irrigation_available", "is_simulation_based"):
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and k not in ("recommendation_id", "village_id", "user_id"):
                     item[k] = float(v)
-            item["irrigation_available"] = bool(item["irrigation_available"])
-            item["is_simulation_based"] = bool(item["is_simulation_based"])
+            item["irrigation_available"] = bool(item.get("irrigation_available"))
+            item["is_simulation_based"] = bool(item.get("is_simulation_based", True))
             hist.append(item)
 
         return jsonify({
@@ -161,23 +141,15 @@ def disease_metadata():
 
 @ai_bp.route("/predict/disease/history", methods=["GET"])
 def disease_history():
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("""
-                SELECT disease_pred_id, crop_selected, predicted_crop, predicted_disease,
-                       canonical_label, confidence, model_used, model_version,
-                       image_filename, advisory_en, advisory_or, created_at
-                FROM disease_predictions
-                ORDER BY created_at DESC
-            """)
-        ).mappings().all()
-
+    rows = list(
+        db["disease_predictions"]
+        .find({}, {"_id": 0})
+        .sort("created_at", DESCENDING)
+    )
     out = []
     for r in rows:
-        item = dict(r)
-        item["confidence"] = float(item["confidence"])
-        if hasattr(item.get("created_at"), "isoformat"):
-            item["created_at"] = item["created_at"].isoformat()
+        item = clean_doc(r, iso_dates=True)
+        item["confidence"] = float(item.get("confidence") or 0.0)
         out.append(item)
     return jsonify({"status": "success", "count": len(out), "data": out})
 

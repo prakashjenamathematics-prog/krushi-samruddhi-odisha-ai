@@ -1,0 +1,17 @@
+\begin{table}[htbp]
+\centering
+\caption{Held-Out Plant Leaf Disease Classification Benchmarks Across 50 Canonical Classes (Test N = 497), Including Dual-CNN Soft-Voting Ensemble and Model Consensus Analysis.}
+\label{tab:cnn_benchmarks}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Model / Strategy & Top-1 Acc (\%) & Top-3 Acc (\%) & Macro Prec (\%) & Macro Rec (\%) & Macro F1 (\%) & CPU Latency (ms) & Size (MB) \\
+\midrule
+EfficientNet-B0 (timm) & 83.10 & 96.78 & 84.86 & 83.20 & 82.89 & 40.81 & 15.81 \\
+MobileNetV3-Large (timm) & 83.30 & 94.37 & 85.37 & 83.23 & 83.24 & 26.61 & 16.46 \\
+Dual-CNN Soft-Voting Ensemble & 86.12 & 96.38 & 88.08 & 86.20 & 86.05 & 67.42 & 32.27 \\
+Dual-CNN Consensus Subset (82.3\% cov.) & 92.67 & NaN & NaN & NaN & 90.16 & 67.42 & 32.27 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
