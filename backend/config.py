@@ -16,13 +16,6 @@ class Config:
     MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
     MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "krushi_samruddhi_odisha").strip()
 
-    # Optional Legacy MySQL variables (used only by one-time migration scripts)
-    MYSQL_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
-    MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
-    MYSQL_USER = os.getenv("MYSQL_USER", "root")
-    MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
-    MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "krushi_samruddhi_odisha")
-
     FLASK_PORT = int(os.getenv("PORT", os.getenv("FLASK_PORT", "5000")))
     SERVE_FRONTEND = os.getenv("SERVE_FRONTEND", "false").strip().lower() in ("1", "true", "yes")
     ALLOW_IFRAME_EMBED = os.getenv("ALLOW_IFRAME_EMBED", "false").strip().lower() in ("1", "true", "yes")
