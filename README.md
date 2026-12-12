@@ -12,6 +12,8 @@ short_description: Village-level Odia/English Smart Agriculture GIS, ML, RL & DL
 
 **Village-Level Bilingual Agricultural Decision Support System Using MongoDB Atlas, Survey of India GIS, Quantile XGBoost, Simulation-Based RL, and Consensus Dual-CNN Leaf Screening**
 
+> **Live Web App (Vercel):** https://krushi-samruddhi-odisha-ai.vercel.app  
+> **Live Backend API (Render + MongoDB Atlas):** https://krushi-samruddhi-odisha-api.onrender.com/api/health  
 > **MCA Major Project** — Department of Master of Computer Applications, School of Information Science, Presidency University, Bengaluru  
 > **Author:** Prakash Jena (`20252MCA0019`) | **Project Guide:** Mr. Suhel Khan (Assistant Professor)  
 > **Coverage:** All **30 Districts**, **318 Blocks**, **7,283 Gram Panchayats**, and **49,413 Villages** of Odisha, India

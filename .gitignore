@@ -123,3 +123,7 @@ Krushi_Samruddhi_Odisha_AI_Final_Delivery.zip
 backend/uploads/
 database/backups/*.sql
 database/backups/*.sql.gz
+.vercel
+**/.vercel
+.env.local
+**/.env.local
