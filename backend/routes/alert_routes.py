@@ -1,8 +1,10 @@
 import datetime as dt
 import json
+import threading
+import time
 import urllib.request
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify, make_response, request
 from pymongo import ASCENDING, DESCENDING
 
 from config import Config
@@ -11,6 +13,58 @@ from services.security import log_activity, optional_auth, roles_required
 from services.weather_service import decode_wmo, degrees_to_cardinal, fetch_village_weather_bundle
 
 alert_bp = Blueprint("alert_bp", __name__, url_prefix="/api/alerts")
+
+_ALERT_CACHE_LOCK = threading.Lock()
+_LAST_DAILY_SCAN_DAY: str | None = None
+_DAILY_SCAN_IN_PROGRESS = False
+_ALERT_SUMMARY_CACHE: tuple[float, dict] | None = None
+
+
+def _invalidate_alert_caches():
+    global _ALERT_SUMMARY_CACHE
+    with _ALERT_CACHE_LOCK:
+        _ALERT_SUMMARY_CACHE = None
+
+
+def _trigger_daily_scan_async_if_needed():
+    """Run the 30-district daily risk check at most once per calendar day without blocking GET /api/alerts."""
+    global _LAST_DAILY_SCAN_DAY, _DAILY_SCAN_IN_PROGRESS
+    today_str = dt.date.today().isoformat()
+    with _ALERT_CACHE_LOCK:
+        if _LAST_DAILY_SCAN_DAY == today_str or _DAILY_SCAN_IN_PROGRESS:
+            return
+        _DAILY_SCAN_IN_PROGRESS = True
+
+    def _worker():
+        global _LAST_DAILY_SCAN_DAY, _DAILY_SCAN_IN_PROGRESS
+        try:
+            db["risk_alerts"].update_many(
+                {"source_type": "WEATHER_RULE_ENGINE", "status": "ACTIVE", "alert_day": {"$lt": today_str}},
+                {"$set": {"status": "RESOLVED", "resolved_at": dt.datetime.now()}},
+            )
+            dist_cov = len(
+                db["risk_alerts"].distinct(
+                    "district_id",
+                    {"source_type": "WEATHER_RULE_ENGINE", "status": "ACTIVE", "alert_day": today_str},
+                )
+            )
+            if dist_cov < 30:
+                scan_all_odisha_districts_risks(user_id=None)
+            with _ALERT_CACHE_LOCK:
+                _LAST_DAILY_SCAN_DAY = today_str
+                _invalidate_alert_caches_unlocked()
+        except Exception:
+            pass
+        finally:
+            with _ALERT_CACHE_LOCK:
+                _DAILY_SCAN_IN_PROGRESS = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _invalidate_alert_caches_unlocked():
+    global _ALERT_SUMMARY_CACHE
+    _ALERT_SUMMARY_CACHE = None
 
 VALID_SEVERITIES = {"Low", "Medium", "High"}
 VALID_CATEGORIES = {
@@ -432,23 +486,9 @@ def _build_live_village_advisory(village_id: int) -> dict | None:
 
 @alert_bp.route("", methods=["GET"])
 def list_alerts():
+    global _ALERT_SUMMARY_CACHE
     try:
-        today_str = dt.date.today().isoformat()
-        try:
-            db["risk_alerts"].update_many(
-                {"source_type": "WEATHER_RULE_ENGINE", "status": "ACTIVE", "alert_day": {"$lt": today_str}},
-                {"$set": {"status": "RESOLVED", "resolved_at": dt.datetime.now()}},
-            )
-            dist_cov = len(
-                db["risk_alerts"].distinct(
-                    "district_id",
-                    {"source_type": "WEATHER_RULE_ENGINE", "status": "ACTIVE", "alert_day": today_str},
-                )
-            )
-            if dist_cov < 30:
-                scan_all_odisha_districts_risks(user_id=None)
-        except Exception:
-            pass
+        _trigger_daily_scan_async_if_needed()
 
         status = (request.args.get("status") or "").strip().upper()
         severity = (request.args.get("severity") or "").strip()
@@ -457,7 +497,51 @@ def list_alerts():
         block_id = request.args.get("block_id", type=int)
         gp_id = request.args.get("gp_id", type=int)
         village_id = request.args.get("village_id", type=int)
+        limit_val = request.args.get("limit", type=int)
+        summary_only = request.args.get("summary_only", "0") == "1"
         q_str = (request.args.get("q") or "").strip()
+
+        now = time.time()
+        with _ALERT_CACHE_LOCK:
+            cached_summary = _ALERT_SUMMARY_CACHE if (_ALERT_SUMMARY_CACHE and (now - _ALERT_SUMMARY_CACHE[0]) < 60.0) else None
+
+        if cached_summary:
+            counts = cached_summary[1]
+        else:
+            summary_agg = list(
+                db["risk_alerts"].aggregate([
+                    {
+                        "$group": {
+                            "_id": None,
+                            "active_count": {"$sum": {"$cond": [{"$eq": ["$status", "ACTIVE"]}, 1, 0]}},
+                            "resolved_count": {"$sum": {"$cond": [{"$eq": ["$status", "RESOLVED"]}, 1, 0]}},
+                            "high_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "High"]}]}, 1, 0]}},
+                            "medium_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "Medium"]}]}, 1, 0]}},
+                            "low_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "Low"]}]}, 1, 0]}},
+                        }
+                    }
+                ])
+            )
+            raw_c = summary_agg[0] if summary_agg else {}
+            counts = {
+                "active_count": int(raw_c.get("active_count") or 0),
+                "resolved_count": int(raw_c.get("resolved_count") or 0),
+                "high_active": int(raw_c.get("high_active") or 0),
+                "medium_active": int(raw_c.get("medium_active") or 0),
+                "low_active": int(raw_c.get("low_active") or 0),
+            }
+            with _ALERT_CACHE_LOCK:
+                _ALERT_SUMMARY_CACHE = (now, counts)
+
+        if summary_only:
+            resp = make_response(jsonify({
+                "status": "success",
+                "summary": counts,
+                "count": 0,
+                "data": [],
+            }))
+            resp.headers["Cache-Control"] = "public, max-age=60"
+            return resp
 
         resolved_did = district_id
         if not resolved_did and (village_id or gp_id or block_id):
@@ -515,28 +599,14 @@ def list_alerts():
             })
 
         filt = {"$and": and_clauses} if and_clauses else {}
-        rows = list(
+        cursor = (
             db["risk_alerts"]
             .find(filt, {"_id": 0})
             .sort([("status", ASCENDING), ("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
         )
-
-        # Single aggregation for global summary counts
-        summary_agg = list(
-            db["risk_alerts"].aggregate([
-                {
-                    "$group": {
-                        "_id": None,
-                        "active_count": {"$sum": {"$cond": [{"$eq": ["$status", "ACTIVE"]}, 1, 0]}},
-                        "resolved_count": {"$sum": {"$cond": [{"$eq": ["$status", "RESOLVED"]}, 1, 0]}},
-                        "high_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "High"]}]}, 1, 0]}},
-                        "medium_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "Medium"]}]}, 1, 0]}},
-                        "low_active": {"$sum": {"$cond": [{"$and": [{"$eq": ["$status", "ACTIVE"]}, {"$eq": ["$severity", "Low"]}]}, 1, 0]}},
-                    }
-                }
-            ])
-        )
-        counts = summary_agg[0] if summary_agg else {}
+        if limit_val and limit_val > 0:
+            cursor = cursor.limit(min(limit_val, 300))
+        rows = list(cursor)
 
         serialized = [_serialize_alert(r) for r in rows]
 
@@ -558,19 +628,15 @@ def list_alerts():
             except Exception:
                 live_village_assessment = None
 
-        return jsonify({
+        resp = make_response(jsonify({
             "status": "success",
-            "summary": {
-                "active_count": int(counts.get("active_count") or 0),
-                "resolved_count": int(counts.get("resolved_count") or 0),
-                "high_active": int(counts.get("high_active") or 0),
-                "medium_active": int(counts.get("medium_active") or 0),
-                "low_active": int(counts.get("low_active") or 0),
-            },
+            "summary": counts,
             "count": len(serialized),
             "live_village_assessment": live_village_assessment,
             "data": serialized,
-        })
+        }))
+        resp.headers["Cache-Control"] = "public, max-age=30"
+        return resp
     except Exception:
         return jsonify({"status": "error", "message": "Failed to fetch agricultural risk alerts."}), 500
 
@@ -581,6 +647,7 @@ def scan_odisha_live_endpoint():
     uid = g.current_user["user_id"] if getattr(g, "current_user", None) else None
     try:
         res = scan_all_odisha_districts_risks(user_id=uid)
+        _invalidate_alert_caches()
         log_activity("SCAN_ODISHA_WEATHER_RISKS", "RISK_ALERTS", "state", "Odisha", {"created": res.get("generated_alerts_count", 0)})
         return jsonify(res), 200
     except Exception as exc:
@@ -644,6 +711,7 @@ def create_alert():
             "resolved_at": None,
             "created_by": g.current_user["user_id"],
         })
+        _invalidate_alert_caches()
         log_activity("CREATE_RISK_ALERT", "RISK_ALERTS", "alert", new_id, {"severity": severity, "category": category})
         return jsonify({"status": "success", "message": "Risk alert created.", "alert_id": new_id}), 201
     except Exception:
@@ -679,6 +747,7 @@ def update_alert(alert_id: int):
         patch["title_en"] = title_en[:200]
 
     db["risk_alerts"].update_one({"alert_id": alert_id}, {"$set": patch})
+    _invalidate_alert_caches()
     log_activity("UPDATE_RISK_ALERT", "RISK_ALERTS", "alert", alert_id, {"status": status})
     return jsonify({"status": "success", "message": "Risk alert updated."})
 
@@ -692,6 +761,7 @@ def resolve_alert(alert_id: int):
     )
     if res.matched_count == 0:
         return jsonify({"status": "error", "message": "Alert not found."}), 404
+    _invalidate_alert_caches()
     log_activity("RESOLVE_RISK_ALERT", "RISK_ALERTS", "alert", alert_id)
     return jsonify({"status": "success", "message": "Risk alert marked as resolved."})
 

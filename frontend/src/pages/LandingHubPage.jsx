@@ -55,7 +55,7 @@ export default function LandingHubPage() {
 
     Promise.all([
       api.get(wQuery).catch(() => ({ data: null })),
-      api.get("/alerts?status=ACTIVE").catch(() => ({ data: null })),
+      api.get("/alerts?status=ACTIVE&summary_only=1").catch(() => ({ data: null })),
     ]).then(([wResp, aResp]) => {
       if (!active) return;
       if (wResp.data?.status === "success") {

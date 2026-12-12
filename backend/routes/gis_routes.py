@@ -33,7 +33,7 @@ _GIS_LOCK = threading.Lock()
 _READER = None
 _FIELD_INDEX = {}
 _LGD_INDEX = {}
-_DISTRICTS_GEOJSON_CACHE = None
+_DISTRICTS_GEOJSON_BYTES: bytes | None = None
 _METADATA_CACHE: tuple[float, dict] | None = None
 _BOUNDARY_CACHE: dict[str, dict] = {}
 _MAX_BOUNDARY_CACHE = 400
@@ -181,21 +181,21 @@ def find_nearest_odisha_village(lat: float, lon: float) -> dict | None:
 
 @gis_bp.route("/districts", methods=["GET"])
 def get_districts_geojson():
-    global _DISTRICTS_GEOJSON_CACHE
+    global _DISTRICTS_GEOJSON_BYTES
     try:
-        if _DISTRICTS_GEOJSON_CACHE is None:
+        if _DISTRICTS_GEOJSON_BYTES is None:
             if not DISTRICTS_GEOJSON_FILE.exists():
                 return jsonify({
                     "status": "error",
                     "message": "District GeoJSON cache not generated yet.",
                 }), 404
-            _DISTRICTS_GEOJSON_CACHE = json.loads(DISTRICTS_GEOJSON_FILE.read_text(encoding="utf-8"))
-        resp = make_response(jsonify({
-            "status": "success",
-            "crs": "EPSG:4326",
-            "data": _DISTRICTS_GEOJSON_CACHE,
-        }))
-        resp.headers["Cache-Control"] = "public, max-age=3600"
+            raw_fc = DISTRICTS_GEOJSON_FILE.read_text(encoding="utf-8")
+            _DISTRICTS_GEOJSON_BYTES = (
+                '{"status":"success","crs":"EPSG:4326","data":' + raw_fc + "}"
+            ).encode("utf-8")
+        resp = make_response(_DISTRICTS_GEOJSON_BYTES)
+        resp.headers["Content-Type"] = "application/json; charset=utf-8"
+        resp.headers["Cache-Control"] = "public, max-age=86400"
         return resp
     except Exception:
         return jsonify({"status": "error", "message": "Failed to load Odisha district boundaries."}), 500

@@ -1,6 +1,7 @@
 import datetime as dt
+import time
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, make_response, request
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
@@ -9,11 +10,25 @@ from services.security import log_activity, roles_required
 
 district_bp = Blueprint("district_bp", __name__, url_prefix="/api")
 
+_DISTRICTS_CACHE: tuple[float, dict] | None = None
+
+
+def _invalidate_districts_cache():
+    global _DISTRICTS_CACHE
+    _DISTRICTS_CACHE = None
+
 
 @district_bp.route("/districts", methods=["GET"])
 def get_districts():
+    global _DISTRICTS_CACHE
     try:
         q_str = (request.args.get("q") or "").strip()
+        now = time.time()
+        if not q_str and _DISTRICTS_CACHE and (now - _DISTRICTS_CACHE[0]) < 300.0:
+            resp = make_response(jsonify(_DISTRICTS_CACHE[1]))
+            resp.headers["Cache-Control"] = "public, max-age=300"
+            return resp
+
         filt = {}
         if q_str:
             rx = regex_contains(q_str)
@@ -38,11 +53,16 @@ def get_districts():
             item["block_count"] = block_counts.get(int(item["district_id"]), 0)
             data.append(item)
 
-        return jsonify({
+        payload = {
             "status": "success",
             "count": len(data),
             "data": data,
-        })
+        }
+        if not q_str:
+            _DISTRICTS_CACHE = (now, payload)
+        resp = make_response(jsonify(payload))
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
     except Exception:
         return jsonify({"status": "error", "message": "Failed to fetch districts."}), 500
 
@@ -72,6 +92,7 @@ def create_district():
             "created_at": dt.datetime.now(),
         }
         db["districts"].insert_one(doc)
+        _invalidate_districts_cache()
         log_activity("CREATE_DISTRICT", "ADMINISTRATIVE", "district", new_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "District created.", "district_id": new_id}), 201
     except DuplicateKeyError:
@@ -117,6 +138,7 @@ def update_district(district_id: int):
         db["blocks"].update_many({"district_id": district_id}, {"$set": ref_patch})
         db["gram_panchayats"].update_many({"district_id": district_id}, {"$set": ref_patch})
         db["villages"].update_many({"district_id": district_id}, {"$set": ref_patch})
+        _invalidate_districts_cache()
 
         log_activity("UPDATE_DISTRICT", "ADMINISTRATIVE", "district", district_id, {"name_en": name_en})
         return jsonify({"status": "success", "message": "District updated."})
@@ -139,6 +161,7 @@ def delete_district(district_id: int):
         res = db["districts"].delete_one({"district_id": district_id})
         if res.deleted_count == 0:
             return jsonify({"status": "error", "message": "District not found."}), 404
+        _invalidate_districts_cache()
         log_activity("DELETE_DISTRICT", "ADMINISTRATIVE", "district", district_id)
         return jsonify({"status": "success", "message": "District deleted."})
     except Exception:

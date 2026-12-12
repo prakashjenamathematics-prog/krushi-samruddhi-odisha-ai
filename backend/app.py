@@ -1,3 +1,5 @@
+import gzip
+
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
@@ -39,13 +41,29 @@ def create_app() -> Flask:
         },
     )
 
-    # Security response headers
+    # Security response headers & automatic Gzip compression for API payloads
     @flask_app.after_request
     def apply_security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         if not Config.ALLOW_IFRAME_EMBED:
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        accept_enc = request.headers.get("Accept-Encoding", "")
+        if (
+            "gzip" in accept_enc.lower()
+            and not response.direct_passthrough
+            and response.status_code == 200
+            and "Content-Encoding" not in response.headers
+            and (response.mimetype in ("application/json", "text/plain", "text/csv", "application/geo+json"))
+        ):
+            body = response.get_data()
+            if len(body) >= 1024:
+                compressed = gzip.compress(body, compresslevel=6)
+                response.set_data(compressed)
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Content-Length"] = str(len(compressed))
+                response.vary.add("Accept-Encoding")
         return response
 
     # Register all modular blueprints

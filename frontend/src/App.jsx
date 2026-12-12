@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import "./i18n";
 import "./App.css";
@@ -8,22 +8,23 @@ import SplashScreen from "./components/SplashScreen";
 import { LoadingState } from "./components/UI";
 
 import LandingHubPage from "./pages/LandingHubPage";
-import LoginPage from "./pages/LoginPage";
-import DashboardPage from "./pages/DashboardPage";
-import AdminDataPage from "./pages/AdminDataPage";
-import VillageExplorerPage from "./pages/VillageExplorerPage";
-import GisMapPage from "./pages/GisMapPage";
-import WeatherPage from "./pages/WeatherPage";
-import RiskAlertsPage from "./pages/RiskAlertsPage";
-import YieldAndRlPage from "./pages/YieldAndRlPage";
-import DiseaseDetectionPage from "./pages/DiseaseDetectionPage";
-import ReportsPage from "./pages/ReportsPage";
-import ProfilePage from "./pages/ProfilePage";
-import AdministrationPage from "./pages/AdministrationPage";
-import AboutPage from "./pages/AboutPage";
-import PrivacyPolicyPage from "./pages/PrivacyPolicyPage";
-import TermsPage from "./pages/TermsPage";
-import ContactPage from "./pages/ContactPage";
+
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const AdminDataPage = lazy(() => import("./pages/AdminDataPage"));
+const VillageExplorerPage = lazy(() => import("./pages/VillageExplorerPage"));
+const GisMapPage = lazy(() => import("./pages/GisMapPage"));
+const WeatherPage = lazy(() => import("./pages/WeatherPage"));
+const RiskAlertsPage = lazy(() => import("./pages/RiskAlertsPage"));
+const YieldAndRlPage = lazy(() => import("./pages/YieldAndRlPage"));
+const DiseaseDetectionPage = lazy(() => import("./pages/DiseaseDetectionPage"));
+const ReportsPage = lazy(() => import("./pages/ReportsPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const AdministrationPage = lazy(() => import("./pages/AdministrationPage"));
+const AboutPage = lazy(() => import("./pages/AboutPage"));
+const PrivacyPolicyPage = lazy(() => import("./pages/PrivacyPolicyPage"));
+const TermsPage = lazy(() => import("./pages/TermsPage"));
+const ContactPage = lazy(() => import("./pages/ContactPage"));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -55,7 +56,14 @@ function AppRoutes() {
   const { user, authLoading } = useApp();
 
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div style={{ minHeight: "60vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <LoadingState />
+        </div>
+      }
+    >
+      <Routes>
       <Route
         path="/login"
         element={!authLoading && user ? <Navigate to="/" replace /> : <LoginPage />}
@@ -126,15 +134,21 @@ function AppRoutes() {
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }
 
 export default function App() {
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(() => !sessionStorage.getItem("ks_splash_seen"));
+
+  const handleSplashDone = () => {
+    sessionStorage.setItem("ks_splash_seen", "1");
+    setShowSplash(false);
+  };
 
   return (
     <AppProvider>
-      {showSplash && <SplashScreen durationMs={5800} onComplete={() => setShowSplash(false)} />}
+      {showSplash && <SplashScreen durationMs={1500} onComplete={handleSplashDone} />}
       <div className={`ks-app-stage ${showSplash ? "is-loading" : "is-revealed"}`}>
         <BrowserRouter>
           <ScrollToTop />

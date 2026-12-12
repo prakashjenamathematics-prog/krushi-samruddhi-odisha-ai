@@ -287,7 +287,18 @@ def fetch_coordinate_live_telemetry(lat: float, lon: float, label_en: str = "GPS
         }
 
 
+_VILLAGE_WEATHER_MEM_CACHE: dict[int, tuple[float, dict]] = {}
+
+
 def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -> dict:
+    now_ts = time.time()
+    if not force_refresh:
+        mem_hit = _VILLAGE_WEATHER_MEM_CACHE.get(int(village_id))
+        if mem_hit and (now_ts - mem_hit[0]) < 300.0:
+            cached_out = dict(mem_hit[1])
+            cached_out["cache_hit"] = True
+            return cached_out
+
     v_info = get_village_geo(village_id)
     if not v_info:
         return {"status": "not_found", "message": "Village not found."}
@@ -322,6 +333,9 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
             if age_minutes <= live_ttl_minutes and has_extended:
                 payload["cache_hit"] = True
                 payload["last_updated"] = obs_time.isoformat()
+                if len(_VILLAGE_WEATHER_MEM_CACHE) > 200:
+                    _VILLAGE_WEATHER_MEM_CACHE.clear()
+                _VILLAGE_WEATHER_MEM_CACHE[int(village_id)] = (now_ts, dict(payload))
                 return payload
 
     url = _open_meteo_url(lat, lon, include_daily=True)
@@ -429,6 +443,9 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
             set_fields.update(filt)
             db["weather_data"].insert_one(set_fields)
 
+        if len(_VILLAGE_WEATHER_MEM_CACHE) > 200:
+            _VILLAGE_WEATHER_MEM_CACHE.clear()
+        _VILLAGE_WEATHER_MEM_CACHE[int(village_id)] = (time.time(), dict(result_bundle))
         return result_bundle
 
     except Exception:
@@ -463,7 +480,7 @@ def fetch_village_weather_bundle(village_id: int, force_refresh: bool = False) -
 
 def fetch_odisha_live_districts_grid(force_refresh: bool = False) -> dict:
     now_ts = time.time()
-    if not force_refresh and _GRID_CACHE["data"] is not None and (now_ts - _GRID_CACHE["ts"]) < 180.0:
+    if not force_refresh and _GRID_CACHE["data"] is not None and (now_ts - _GRID_CACHE["ts"]) < 600.0:
         cached_resp = dict(_GRID_CACHE["data"])
         cached_resp["cache_hit"] = True
         return cached_resp

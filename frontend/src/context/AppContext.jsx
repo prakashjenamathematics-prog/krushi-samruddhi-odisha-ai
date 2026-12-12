@@ -73,13 +73,7 @@ export function AppProvider({ children }) {
     loadingDistrictsRef.current = true;
     setLoadingCascade((prev) => ({ ...prev, districts: true }));
     try {
-      const [hResp, dResp] = await Promise.all([
-        api.get("/health").catch(() => ({ data: null })),
-        api.get("/districts"),
-      ]);
-      if (hResp.data?.status === "healthy") {
-        setApiOnline(true);
-      }
+      const dResp = await api.get("/districts");
       if (dResp.data?.status === "success" && Array.isArray(dResp.data.data)) {
         setDistricts(dResp.data.data);
         setApiOnline(true);

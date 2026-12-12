@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
-from flask import Blueprint, Response, jsonify, request, send_file
+import time
+from flask import Blueprint, Response, jsonify, make_response, request, send_file
 import openpyxl
 from pymongo import ASCENDING, DESCENDING
 from reportlab.lib import colors
@@ -15,48 +17,71 @@ from services.weather_service import fetch_odisha_live_districts_grid
 
 report_bp = Blueprint("report_bp", __name__, url_prefix="/api")
 
+_OVERVIEW_CACHE: tuple[float, dict] | None = None
+_DIST_SUMMARY_CACHE: tuple[float, list[dict]] | None = None
+_REPORT_SUMMARY_CACHE: dict[tuple, tuple[float, dict]] = {}
+
 
 def _district_coverage_summary(district_id: int | None = None) -> list[dict]:
+    global _DIST_SUMMARY_CACHE
+    now = time.time()
+    if district_id is None and _DIST_SUMMARY_CACHE and (now - _DIST_SUMMARY_CACHE[0]) < 300.0:
+        return _DIST_SUMMARY_CACHE[1]
+
     d_filt = {"district_id": district_id} if district_id else {}
-    districts = list(
-        db["districts"]
-        .find(d_filt, {"_id": 0, "district_id": 1, "district_name_en": 1, "district_name_or": 1})
-        .sort("district_name_en", ASCENDING)
-    )
-    blk_counts = {
-        int(c["_id"]): int(c["cnt"])
-        for c in db["blocks"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
-        if c["_id"] is not None
-    }
-    gp_counts = {
-        int(c["_id"]): int(c["cnt"])
-        for c in db["gram_panchayats"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
-        if c["_id"] is not None
-    }
-    v_stats = {
-        int(c["_id"]): c
-        for c in db["villages"].aggregate([
-            {"$match": d_filt},
-            {
-                "$group": {
-                    "_id": "$district_id",
-                    "villages": {"$sum": 1},
-                    "census_villages": {"$sum": {"$cond": [{"$ne": ["$census_code", None]}, 1, 0]}},
-                    "lgd_villages": {"$sum": {"$cond": [{"$ne": ["$lgd_code", None]}, 1, 0]}},
-                    "gis_villages": {
-                        "$sum": {
-                            "$cond": [
-                                {"$and": [{"$ne": ["$latitude", None]}, {"$ne": ["$longitude", None]}]},
-                                1,
-                                0,
-                            ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_dist = pool.submit(
+            lambda: list(
+                db["districts"]
+                .find(d_filt, {"_id": 0, "district_id": 1, "district_name_en": 1, "district_name_or": 1})
+                .sort("district_name_en", ASCENDING)
+            )
+        )
+        f_blk = pool.submit(
+            lambda: {
+                int(c["_id"]): int(c["cnt"])
+                for c in db["blocks"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
+                if c["_id"] is not None
+            }
+        )
+        f_gp = pool.submit(
+            lambda: {
+                int(c["_id"]): int(c["cnt"])
+                for c in db["gram_panchayats"].aggregate([{"$match": d_filt}, {"$group": {"_id": "$district_id", "cnt": {"$sum": 1}}}])
+                if c["_id"] is not None
+            }
+        )
+        f_vil = pool.submit(
+            lambda: {
+                int(c["_id"]): c
+                for c in db["villages"].aggregate([
+                    {"$match": d_filt},
+                    {
+                        "$group": {
+                            "_id": "$district_id",
+                            "villages": {"$sum": 1},
+                            "census_villages": {"$sum": {"$cond": [{"$ne": ["$census_code", None]}, 1, 0]}},
+                            "lgd_villages": {"$sum": {"$cond": [{"$ne": ["$lgd_code", None]}, 1, 0]}},
+                            "gis_villages": {
+                                "$sum": {
+                                    "$cond": [
+                                        {"$and": [{"$ne": ["$latitude", None]}, {"$ne": ["$longitude", None]}]},
+                                        1,
+                                        0,
+                                    ]
+                                }
+                            },
                         }
                     },
-                }
-            },
-        ])
-        if c["_id"] is not None
-    }
+                ])
+                if c["_id"] is not None
+            }
+        )
+        districts = f_dist.result()
+        blk_counts = f_blk.result()
+        gp_counts = f_gp.result()
+        v_stats = f_vil.result()
+
     out = []
     for d in districts:
         did = int(d["district_id"])
@@ -72,95 +97,128 @@ def _district_coverage_summary(district_id: int | None = None) -> list[dict]:
             "lgd_villages": int(vs.get("lgd_villages") or 0),
             "gis_villages": int(vs.get("gis_villages") or 0),
         })
+    if district_id is None:
+        _DIST_SUMMARY_CACHE = (now, out)
     return out
 
 
 @report_bp.route("/dashboard/overview", methods=["GET"])
 def dashboard_overview():
+    global _OVERVIEW_CACHE
     try:
-        kpis = {
-            "total_districts": db["districts"].estimated_document_count(),
-            "total_blocks": db["blocks"].estimated_document_count(),
-            "total_gps": db["gram_panchayats"].estimated_document_count(),
-            "total_villages": db["villages"].estimated_document_count(),
-            "georeferenced_villages": db["villages"].count_documents({"latitude": {"$ne": None}, "longitude": {"$ne": None}}),
-            "census_verified_villages": db["villages"].count_documents({"census_code": {"$ne": None}}),
-            "weather_records": db["weather_data"].estimated_document_count(),
-            "active_risk_alerts": db["risk_alerts"].count_documents({"status": "ACTIVE"}),
-            "historical_crop_records": db["agricultural_records"].estimated_document_count(),
-            "total_ai_predictions": (
-                db["yield_predictions"].estimated_document_count()
-                + db["rl_recommendations"].estimated_document_count()
-                + db["disease_predictions"].estimated_document_count()
-            ),
-        }
+        now = time.time()
+        force = request.args.get("refresh", "0") == "1"
+        if not force and _OVERVIEW_CACHE and (now - _OVERVIEW_CACHE[0]) < 60.0:
+            resp = make_response(jsonify(_OVERVIEW_CACHE[1]))
+            resp.headers["Cache-Control"] = "public, max-age=60"
+            return resp
 
-        rainfall_trends = list(
-            db["agricultural_records"].aggregate([
-                {"$match": {"seasonal_rainfall_mm": {"$ne": None}}},
-                {
-                    "$group": {
-                        "_id": "$crop_year",
-                        "kharif_rainfall_mm": {
-                            "$avg": {"$cond": [{"$eq": ["$crop_season", "Kharif"]}, "$seasonal_rainfall_mm", None]}
+        def _fetch_kpis():
+            with ThreadPoolExecutor(max_workers=6) as kp:
+                f_d = kp.submit(db["districts"].estimated_document_count)
+                f_b = kp.submit(db["blocks"].estimated_document_count)
+                f_gp = kp.submit(db["gram_panchayats"].estimated_document_count)
+                f_v = kp.submit(db["villages"].estimated_document_count)
+                f_geo = kp.submit(db["villages"].count_documents, {"latitude": {"$ne": None}, "longitude": {"$ne": None}})
+                f_cen = kp.submit(db["villages"].count_documents, {"census_code": {"$ne": None}})
+                f_w = kp.submit(db["weather_data"].estimated_document_count)
+                f_ra = kp.submit(db["risk_alerts"].count_documents, {"status": "ACTIVE"})
+                f_ag = kp.submit(db["agricultural_records"].estimated_document_count)
+                f_yp = kp.submit(db["yield_predictions"].estimated_document_count)
+                f_rl = kp.submit(db["rl_recommendations"].estimated_document_count)
+                f_dp = kp.submit(db["disease_predictions"].estimated_document_count)
+                return {
+                    "total_districts": int(f_d.result() or 0),
+                    "total_blocks": int(f_b.result() or 0),
+                    "total_gps": int(f_gp.result() or 0),
+                    "total_villages": int(f_v.result() or 0),
+                    "georeferenced_villages": int(f_geo.result() or 0),
+                    "census_verified_villages": int(f_cen.result() or 0),
+                    "weather_records": int(f_w.result() or 0),
+                    "active_risk_alerts": int(f_ra.result() or 0),
+                    "historical_crop_records": int(f_ag.result() or 0),
+                    "total_ai_predictions": int((f_yp.result() or 0) + (f_rl.result() or 0) + (f_dp.result() or 0)),
+                }
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_kpis = pool.submit(_fetch_kpis)
+            f_rain = pool.submit(
+                lambda: list(
+                    db["agricultural_records"].aggregate([
+                        {"$match": {"seasonal_rainfall_mm": {"$ne": None}}},
+                        {
+                            "$group": {
+                                "_id": "$crop_year",
+                                "kharif_rainfall_mm": {
+                                    "$avg": {"$cond": [{"$eq": ["$crop_season", "Kharif"]}, "$seasonal_rainfall_mm", None]}
+                                },
+                                "rabi_rainfall_mm": {
+                                    "$avg": {"$cond": [{"$eq": ["$crop_season", "Rabi"]}, "$seasonal_rainfall_mm", None]}
+                                },
+                                "mean_temp_c": {"$avg": "$seasonal_mean_temp_c"},
+                            }
                         },
-                        "rabi_rainfall_mm": {
-                            "$avg": {"$cond": [{"$eq": ["$crop_season", "Rabi"]}, "$seasonal_rainfall_mm", None]}
+                        {"$sort": {"_id": 1}},
+                    ])
+                )
+            )
+            f_crops = pool.submit(
+                lambda: list(
+                    db["agricultural_records"].aggregate([
+                        {"$match": {"crop_year": {"$gte": 2010}}},
+                        {
+                            "$group": {
+                                "_id": "$crop_id",
+                                "crop_name_en": {"$first": "$crop_name_en"},
+                                "crop_name_or": {"$first": "$crop_name_or"},
+                                "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
+                                "total_area_ha": {"$sum": "$cultivated_area_ha"},
+                            }
                         },
-                        "mean_temp_c": {"$avg": "$seasonal_mean_temp_c"},
-                    }
-                },
-                {"$sort": {"_id": 1}},
-            ])
-        )
-
-        top_crops = list(
-            db["agricultural_records"].aggregate([
-                {"$match": {"crop_year": {"$gte": 2010}}},
-                {
-                    "$group": {
-                        "_id": "$crop_id",
-                        "crop_name_en": {"$first": "$crop_name_en"},
-                        "crop_name_or": {"$first": "$crop_name_or"},
-                        "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
-                        "total_area_ha": {"$sum": "$cultivated_area_ha"},
-                    }
-                },
-                {"$sort": {"total_area_ha": -1}},
-                {"$limit": 12},
-            ])
-        )
-
-        recent_alerts = list(
-            db["risk_alerts"]
-            .find(
-                {"status": "ACTIVE"},
-                {
-                    "_id": 0, "alert_id": 1, "alert_category": 1, "severity": 1,
-                    "title_en": 1, "title_or": 1, "status": 1, "alert_date": 1,
-                    "village_name_en": 1, "district_name_en": 1,
-                },
+                        {"$sort": {"total_area_ha": -1}},
+                        {"$limit": 12},
+                    ])
+                )
             )
-            .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
-            .limit(15)
-        )
-
-        recent_logs = list(
-            db["user_activity_logs"]
-            .find(
-                {},
-                {"_id": 0, "log_id": 1, "username_snapshot": 1, "action_type": 1, "module_name": 1, "entity_type": 1, "created_at": 1},
+            f_alerts = pool.submit(
+                lambda: list(
+                    db["risk_alerts"]
+                    .find(
+                        {"status": "ACTIVE"},
+                        {
+                            "_id": 0, "alert_id": 1, "alert_category": 1, "severity": 1,
+                            "title_en": 1, "title_or": 1, "status": 1, "alert_date": 1,
+                            "village_name_en": 1, "district_name_en": 1,
+                        },
+                    )
+                    .sort([("severity_rank", ASCENDING), ("alert_date", DESCENDING)])
+                    .limit(15)
+                )
             )
-            .sort("log_id", DESCENDING)
-            .limit(15)
-        )
+            f_logs = pool.submit(
+                lambda: list(
+                    db["user_activity_logs"]
+                    .find(
+                        {},
+                        {"_id": 0, "log_id": 1, "username_snapshot": 1, "action_type": 1, "module_name": 1, "entity_type": 1, "created_at": 1},
+                    )
+                    .sort("log_id", DESCENDING)
+                    .limit(15)
+                )
+            )
+            f_models = pool.submit(get_model_registry_dashboard)
 
-        models = get_model_registry_dashboard()
+            kpis = f_kpis.result()
+            rainfall_trends = f_rain.result()
+            top_crops = f_crops.result()
+            recent_alerts = f_alerts.result()
+            recent_logs = f_logs.result()
+            models = f_models.result()
 
-        return jsonify({
+        payload = {
             "status": "success",
             "data": {
-                "kpis": {k: int(v or 0) for k, v in kpis.items()},
+                "kpis": kpis,
                 "rainfall_trends": [
                     {
                         "year": int(r["_id"]),
@@ -183,7 +241,11 @@ def dashboard_overview():
                 "recent_activity": [clean_doc(lg, iso_dates=True) for lg in recent_logs],
                 "ai_models": models,
             },
-        })
+        }
+        _OVERVIEW_CACHE = (now, payload)
+        resp = make_response(jsonify(payload))
+        resp.headers["Cache-Control"] = "public, max-age=60"
+        return resp
     except Exception:
         return jsonify({"status": "error", "message": "Failed to load dashboard overview."}), 500
 
@@ -192,52 +254,73 @@ def dashboard_overview():
 def reports_summary():
     district_id = request.args.get("district_id", type=int)
     crop_filter = (request.args.get("crop") or "Rice").strip()
-
-    district_summary = _district_coverage_summary(None)
-    all_crops = [
-        r["crop_name_en"]
-        for r in db["crops"].find({}, {"_id": 0, "crop_name_en": 1}).sort("crop_name_en", ASCENDING)
-    ]
+    cache_key = (district_id, crop_filter.lower())
+    now = time.time()
+    cached = _REPORT_SUMMARY_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < 60.0:
+        resp = make_response(jsonify(cached[1]))
+        resp.headers["Cache-Control"] = "public, max-age=60"
+        return resp
 
     match_crop: dict = {"crop_name_en": crop_filter}
     if district_id:
         match_crop["district_id"] = district_id
 
-    crop_trends = list(
-        db["agricultural_records"].aggregate([
-            {"$match": match_crop},
-            {
-                "$group": {
-                    "_id": "$crop_year",
-                    "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
-                    "total_production_t": {"$sum": "$production_tonnes"},
-                    "avg_rainfall_mm": {"$avg": "$seasonal_rainfall_mm"},
-                }
-            },
-            {"$sort": {"_id": 1}},
-        ])
-    )
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_dist_sum = pool.submit(_district_coverage_summary, None)
+        f_all_crops = pool.submit(
+            lambda: [
+                r["crop_name_en"]
+                for r in db["crops"].find({}, {"_id": 0, "crop_name_en": 1}).sort("crop_name_en", ASCENDING)
+            ]
+        )
+        f_trends = pool.submit(
+            lambda: list(
+                db["agricultural_records"].aggregate([
+                    {"$match": match_crop},
+                    {
+                        "$group": {
+                            "_id": "$crop_year",
+                            "avg_yield_t_ha": {"$avg": "$yield_tonnes_per_ha"},
+                            "total_production_t": {"$sum": "$production_tonnes"},
+                            "avg_rainfall_mm": {"$avg": "$seasonal_rainfall_mm"},
+                        }
+                    },
+                    {"$sort": {"_id": 1}},
+                ])
+            )
+        )
+        f_alerts = pool.submit(
+            lambda: list(
+                db["risk_alerts"].aggregate([
+                    {"$match": {"status": "ACTIVE"}},
+                    {
+                        "$group": {
+                            "_id": {"category": "$alert_category", "severity": "$severity"},
+                            "count": {"$sum": 1},
+                        }
+                    },
+                    {"$sort": {"count": -1}},
+                ])
+            )
+        )
+        f_yp = pool.submit(db["yield_predictions"].estimated_document_count)
+        f_rl = pool.submit(db["rl_recommendations"].estimated_document_count)
+        f_dp = pool.submit(db["disease_predictions"].estimated_document_count)
+        f_models = pool.submit(get_model_registry_dashboard)
 
-    alert_breakdown = list(
-        db["risk_alerts"].aggregate([
-            {"$match": {"status": "ACTIVE"}},
-            {
-                "$group": {
-                    "_id": {"category": "$alert_category", "severity": "$severity"},
-                    "count": {"$sum": 1},
-                }
-            },
-            {"$sort": {"count": -1}},
-        ])
-    )
+        district_summary = f_dist_sum.result()
+        all_crops = f_all_crops.result()
+        crop_trends = f_trends.result()
+        alert_breakdown = f_alerts.result()
+        pred_counts = {
+            "yield_predictions": int(f_yp.result() or 0),
+            "rl_recommendations": int(f_rl.result() or 0),
+            "disease_predictions": int(f_dp.result() or 0),
+        }
+        models = f_models.result()
 
-    pred_counts = {
-        "yield_predictions": int(db["yield_predictions"].estimated_document_count()),
-        "rl_recommendations": int(db["rl_recommendations"].estimated_document_count()),
-        "disease_predictions": int(db["disease_predictions"].estimated_document_count()),
-    }
-
-    return jsonify({
+    payload = {
         "status": "success",
         "data": {
             "supported_crops": all_crops,
@@ -256,9 +339,15 @@ def reports_summary():
                 for r in alert_breakdown
             ],
             "prediction_counts": pred_counts,
-            "model_performance": get_model_registry_dashboard(),
+            "model_performance": models,
         },
-    })
+    }
+    if len(_REPORT_SUMMARY_CACHE) > 40:
+        _REPORT_SUMMARY_CACHE.clear()
+    _REPORT_SUMMARY_CACHE[cache_key] = (now, payload)
+    resp = make_response(jsonify(payload))
+    resp.headers["Cache-Control"] = "public, max-age=60"
+    return resp
 
 
 @report_bp.route("/reports/export", methods=["GET"])
