@@ -100,17 +100,20 @@ Verified live against MongoDB Atlas `Cluster0`:
 
 ---
 
-## Free 24×7 Cloud Deployment (MongoDB Atlas + Hugging Face Spaces)
+## Free 24×7 Cloud Deployment (Vercel Frontend + Render Backend + MongoDB Atlas)
 
-Because this application runs **PyTorch Dual-CNN + XGBoost + Stable-Baselines3 + Flask + React SPA**, static hosts like GitHub Pages cannot execute the AI backend. The repository includes a production multi-stage [`Dockerfile`](Dockerfile) pre-configured for **Hugging Face Spaces (Docker SDK — Free 2 vCPU / 16 GB RAM, Port `7860`)** paired with **MongoDB Atlas Free M0**:
+The repository is pre-configured for a split production deployment across **Vercel** (React 19 + Vite 8 SPA) and **Render** (Flask + PyMongo + AI Docker API) connected to **MongoDB Atlas (`AWS Mumbai`)**:
 
-1. Create a **Docker (Blank)** Space on [Hugging Face Spaces](https://huggingface.co/new-space) (`CPU basic · 16 GB RAM · Free`).
-2. Under **Space Settings → Variables and secrets**, add:
-   - `MONGODB_URI` (your MongoDB Atlas SRV URI)
-   - `MONGODB_DB_NAME` = `krushi_samruddhi_odisha`
-   - `JWT_SECRET_KEY` (48+ random characters)
-   - `GEMINI_API_KEY` *(optional)*
-3. Push this repository (`PROJECT/`) to your Space remote. See [`docs/FREE_CLOUD_DEPLOYMENT_STEPS.md`](docs/FREE_CLOUD_DEPLOYMENT_STEPS.md) for exact one-command instructions.
+1. **Backend on Render (1-Click Blueprint via [`render.yaml`](render.yaml) & [`Dockerfile.render`](Dockerfile.render)):**
+   - Open https://render.com/deploy?repo=https://github.com/prakashjenamathematics-prog/krushi-samruddhi-odisha-ai
+   - Provide `MONGODB_URI` (and optional `GEMINI_API_KEY`) when prompted (`JWT_SECRET_KEY`, `CORS_ORIGINS=*`, `LOW_MEMORY_MODE=true`, and `/api/health` are pre-configured).
+   - *(Note: Lazy ML loading keeps Render boot RAM lean; for heavy concurrent PyTorch Dual-CNN + Grad-CAM scans without 512 MB free-tier limits, use Render Starter 2 GB or the included 16 GB Free [`Dockerfile`](Dockerfile) on Hugging Face Spaces.)*
+2. **Frontend on Vercel ([`frontend/vercel.json`](frontend/vercel.json)):**
+   - Import this GitHub repo in **Vercel** with **Root Directory = `frontend`** and **Framework = `Vite`**.
+   - Add environment variable: `VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api`.
+   - Click **Deploy**.
+
+See [`docs/FREE_CLOUD_DEPLOYMENT_STEPS.md`](docs/FREE_CLOUD_DEPLOYMENT_STEPS.md) for the complete step-by-step guide and MongoDB Atlas monitoring notes.
 
 ---
 

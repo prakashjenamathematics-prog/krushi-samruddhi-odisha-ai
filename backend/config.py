@@ -19,6 +19,7 @@ class Config:
     FLASK_PORT = int(os.getenv("PORT", os.getenv("FLASK_PORT", "5000")))
     SERVE_FRONTEND = os.getenv("SERVE_FRONTEND", "false").strip().lower() in ("1", "true", "yes")
     ALLOW_IFRAME_EMBED = os.getenv("ALLOW_IFRAME_EMBED", "false").strip().lower() in ("1", "true", "yes")
+    LOW_MEMORY_MODE = os.getenv("LOW_MEMORY_MODE", "false").strip().lower() in ("1", "true", "yes")
 
     JWT_SECRET_KEY = os.getenv(
         "JWT_SECRET_KEY",
@@ -40,11 +41,12 @@ class Config:
     MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
     MAX_CONTENT_LENGTH = MAX_UPLOAD_MB * 1024 * 1024
 
-    CORS_ORIGINS = [
-        o.strip()
-        for o in os.getenv(
-            "CORS_ORIGINS",
-            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
-        ).split(",")
-        if o.strip()
-    ]
+    _RAW_CORS = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+    ).strip()
+    CORS_ORIGINS = (
+        "*"
+        if _RAW_CORS == "*"
+        else [o.strip() for o in _RAW_CORS.split(",") if o.strip()]
+    )

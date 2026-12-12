@@ -1,5 +1,6 @@
-import datetime as dt
 import base64
+import datetime as dt
+import gc
 import io
 import json
 import re
@@ -10,15 +11,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
-import pandas as pd
 from PIL import Image
 from pymongo import ASCENDING
-import timm
-import torch
-from torchvision import models as tv_models
-from torchvision import transforms
 
 from config import Config
 from database import clean_doc, db, get_next_sequence
@@ -28,17 +23,28 @@ ML_DIR = PROJECT_DIR / "ml"
 sys.path.insert(0, str(ML_DIR / "recommendation_engine"))
 sys.path.insert(0, str(ML_DIR / "plant_disease"))
 
-from agro_env import ACTION_CATALOG, CROP_PROFILES, GROWTH_STAGES, SOIL_RETENTION, OdishaCropManagementEnv  # noqa: E402
-from gradcam_utils import generate_gradcam_overlay_base64  # noqa: E402
-
 _LOCK = threading.Lock()
 _YIELD_BUNDLE: dict | None = None
 _RL_MODEL: Any = None
 _RL_REPORT: dict | None = None
-_DL_MODELS: dict[str, torch.nn.Module] = {}
+_DL_MODELS: dict[str, Any] = {}
 _DL_CLASS_META: dict | None = None
-_OOD_MODEL: torch.nn.Module | None = None
+_OOD_MODEL: Any = None
 _OOD_CATEGORIES: list[str] = []
+_TORCH_CONFIGURED = False
+
+
+def _import_torch():
+    global _TORCH_CONFIGURED
+    import torch
+
+    if not _TORCH_CONFIGURED and Config.LOW_MEMORY_MODE:
+        try:
+            torch.set_num_threads(1)
+        except Exception:
+            pass
+        _TORCH_CONFIGURED = True
+    return torch
 
 BOTANICAL_PATTERN = re.compile(
     r"\b(?:"
@@ -111,6 +117,9 @@ def _load_ood_gatekeeper():
     with _LOCK:
         if _OOD_MODEL is not None:
             return _OOD_MODEL, _OOD_CATEGORIES
+        _import_torch()
+        from torchvision import models as tv_models
+
         weights = tv_models.MobileNet_V3_Large_Weights.DEFAULT
         _OOD_CATEGORIES = list(weights.meta["categories"])
         m = tv_models.mobilenet_v3_large(weights=weights)
@@ -237,6 +246,9 @@ def _screen_leaf_vs_non_leaf(pil_img: Image.Image) -> dict:
     green_ratio, chlorotic_ratio, foliar_ratio = _foliar_pixel_stats(arr, hsv)
     # Center 60% crop handles a single tree leaf placed on white paper, desk, or held in hand
     _, _, center_foliar_ratio = _foliar_pixel_stats(arr[45:179, 45:179], hsv[45:179, 45:179])
+
+    torch = _import_torch()
+    from torchvision import transforms
 
     ood_model, categories = _load_ood_gatekeeper()
     eval_tf = transforms.Compose([
@@ -408,13 +420,32 @@ DEFAULT_DISEASE_ADVISORY = (
 )
 
 
+def _evict_unused_models(keep: str):
+    """Under LOW_MEMORY_MODE (e.g., Render Free 512 MB), release inactive model caches before loading another heavy model."""
+    if not Config.LOW_MEMORY_MODE:
+        return
+    global _YIELD_BUNDLE, _RL_MODEL, _DL_MODELS, _OOD_MODEL
+    if keep != "yield" and _YIELD_BUNDLE is not None:
+        _YIELD_BUNDLE = None
+    if keep != "rl" and _RL_MODEL is not None:
+        _RL_MODEL = None
+    if keep != "dl" and _DL_MODELS:
+        _DL_MODELS.clear()
+    if keep != "ood" and _OOD_MODEL is not None:
+        _OOD_MODEL = None
+    gc.collect()
+
+
 def _load_yield_bundle() -> dict | None:
     global _YIELD_BUNDLE
     with _LOCK:
         if _YIELD_BUNDLE is not None:
             return _YIELD_BUNDLE
+        _evict_unused_models("yield")
         p = ML_DIR / "yield_prediction" / "artifacts" / "xgboost_yield_bundle_v1.joblib"
         if p.exists():
+            import joblib
+
             _YIELD_BUNDLE = joblib.load(p)
         return _YIELD_BUNDLE
 
@@ -424,9 +455,11 @@ def _load_rl_policy():
     with _LOCK:
         if _RL_MODEL is not None and _RL_REPORT is not None:
             return _RL_MODEL, _RL_REPORT
+        _evict_unused_models("rl")
         rep_path = ML_DIR / "recommendation_engine" / "artifacts" / "rl_evaluation_report.json"
         ckpt_path = ML_DIR / "recommendation_engine" / "artifacts" / "rl_champion_policy_v1.zip"
         if rep_path.exists() and ckpt_path.exists():
+            _import_torch()
             _RL_REPORT = json.loads(rep_path.read_text(encoding="utf-8"))
             algo = _RL_REPORT.get("selected_algorithm", "DQN")
             from stable_baselines3 import A2C, DQN, PPO
@@ -439,9 +472,13 @@ def _load_rl_policy():
 def _load_dl_models():
     global _DL_MODELS, _DL_CLASS_META
     with _LOCK:
+        _evict_unused_models("dl")
         meta_path = ML_DIR / "plant_disease" / "artifacts" / "class_index_mapping_v1.json"
         if _DL_CLASS_META is None and meta_path.exists():
             _DL_CLASS_META = json.loads(meta_path.read_text(encoding="utf-8"))
+
+        torch = _import_torch()
+        import timm
 
         for key in ["efficientnet_disease_v1", "mobilenetv3_disease_v1"]:
             if key not in _DL_MODELS:
@@ -504,6 +541,8 @@ def predict_crop_yield_service(payload: dict, user_id: int | None = None) -> tup
     dist_prior = float(bundle["district_crop_priors"].get(f"{canonical_dist}||{canonical_crop}", state_prior))
     if payload.get("historical_yield") not in (None, ""):
         dist_prior = float(payload["historical_yield"])
+
+    import pandas as pd
 
     row_df = pd.DataFrame([{
         "District_Canonical": canonical_dist,
@@ -600,6 +639,8 @@ def predict_crop_yield_service(payload: dict, user_id: int | None = None) -> tup
 
 
 def get_rl_recommendation_service(payload: dict, user_id: int | None = None) -> tuple[dict, int]:
+    from agro_env import ACTION_CATALOG, CROP_PROFILES, GROWTH_STAGES, SOIL_RETENTION, OdishaCropManagementEnv
+
     rl_model, rl_report = _load_rl_policy()
     if rl_model is None or rl_report is None:
         return {"status": "model_not_ready", "message": "RL agricultural policy is not yet available."}, 503
@@ -824,6 +865,9 @@ def predict_plant_disease_service(
                 },
             }, 200
 
+    torch = _import_torch()
+    from torchvision import transforms
+
     classes: list[str] = class_meta["classes"]
     eval_tf = transforms.Compose([
         transforms.Resize((224, 224)),
@@ -876,6 +920,8 @@ def predict_plant_disease_service(
 
         gradcam_b64 = None
         if include_gradcam:
+            from gradcam_utils import generate_gradcam_overlay_base64
+
             target_layer = (
                 m.blocks[-1]
                 if ("mobilenet" in mkey and hasattr(m, "blocks"))
@@ -999,6 +1045,9 @@ def predict_plant_disease_service(
         "advisory_or": adv_or,
         "created_at": dt.datetime.now(),
     })
+
+    if Config.LOW_MEMORY_MODE:
+        gc.collect()
 
     return {
         "status": "success",

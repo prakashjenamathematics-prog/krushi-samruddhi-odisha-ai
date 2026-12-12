@@ -1,77 +1,78 @@
-# Free 24×7 Cloud Deployment Guide (No Credit Card Required)
-## Stack: MongoDB Atlas Free M0 (AWS Mumbai) + Hugging Face Spaces (16 GB RAM Docker)
+# Free 24×7 Cloud Deployment Guide
+## Recommended Split Stack: Vercel (Frontend) + Render (Backend) + MongoDB Atlas
 
-Everything in this repository is **100% cloud-ready**:
-- `PROJECT/Dockerfile` builds the React 19 + Vite frontend and serves it directly alongside the 14-blueprint Flask API, CPU PyTorch Dual-CNN, XGBoost (`55.5 MB`), and DQN RL policy on port `7860`.
-- `PROJECT/backend/database.py` connects directly to **MongoDB Atlas** using a pooled `pymongo.MongoClient` with `certifi` TLS verification, `2dsphere` geospatial indexing across 48,749 Odisha villages, and atomic sequence counters.
-- `PROJECT/database/migrate_mysql_to_mongodb.py` migrates all 18 local tables (`64,579` rows) into MongoDB Atlas with Extended Reference denormalization and all 71 indexes automatically.
+This repository is pre-configured for **Vercel (React 19 + Vite 8 SPA)** + **Render (Flask + PyMongo + AI Docker API)** + **MongoDB Atlas (`MongoDB 8.0`, AWS Mumbai)** — plus an optional all-in-one Hugging Face Spaces Docker fallback (`Dockerfile`, 16 GB RAM Free).
 
 ---
 
-## Step 1: MongoDB Atlas Database (Already Provisioned & Migrated!)
+## Architecture Overview
 
-1. **Cluster:** Free M0 (`AWS ap-south-1` Mumbai, MongoDB 8.0) — database `krushi_samruddhi_odisha`.
-2. **Network Access:** Ensure `0.0.0.0/0` is allowed in MongoDB Atlas **Network Access** so cloud containers (Hugging Face Spaces / Render) can connect over TLS.
-3. **Database User:** Use a least-privilege user scoped to `readWrite` + `dbAdmin` on `krushi_samruddhi_odisha`.
-4. **If re-migrating from a fresh local MySQL instance:**
-   ```powershell
-   cd "c:\Users\praka\OneDrive - presidencyuniversity.in\MINI_PROJECT\PROJECT"
-   .\backend\venv\Scripts\python.exe database\migrate_mysql_to_mongodb.py
-   ```
-
----
-
-## Step 2: Create Your Free Hugging Face Space (16 GB RAM, No Card)
-
-1. Sign in / create a free account at **https://huggingface.co/join**.
-2. Go to **https://huggingface.co/new-space**:
-   - **Space name:** `krushi-samruddhi-odisha-ai`
-   - **License:** `mit`
-   - **Space SDK:** Select **Docker** → choose **Blank**
-   - **Space hardware:** **CPU basic · 2 vCPU · 16 GB RAM · Free**
-   - **Visibility:** Public
-   - Click **Create Space**.
-
----
-
-## Step 3: Add Space Secrets (Settings → Variables and secrets)
-
-Inside your new Space, click **Settings** → scroll to **Variables and secrets** → click **New secret** for each:
-
-| Secret Name | Value |
-| :--- | :--- |
-| `MONGODB_URI` | Your MongoDB Atlas SRV connection string (`mongodb+srv://...`) |
-| `MONGODB_DB_NAME` | `krushi_samruddhi_odisha` |
-| `JWT_SECRET_KEY` | Any long random string (48+ random letters/numbers) |
-| `GEMINI_API_KEY` | Your Google Gemini API key *(optional — local Dual-CNN & SATHI work without it)* |
-
-*(Note: `SERVE_FRONTEND=true`, `ALLOW_IFRAME_EMBED=true`, and `PORT=7860` are already pre-configured inside `Dockerfile`!)*
-
----
-
-## Step 4: Push Your Project to Hugging Face Spaces
-
-1. Create a Hugging Face **Write Access Token** at **https://huggingface.co/settings/tokens** (click **Create new token** → **Write**).
-2. Add the Hugging Face Space remote and push (with Git LFS enabled for `.joblib` / `.pt` model artifacts):
-
-```powershell
-cd "c:\Users\praka\OneDrive - presidencyuniversity.in\MINI_PROJECT\PROJECT"
-git lfs install
-git lfs track "*.joblib" "*.pt" "*.zip" "*.geojson"
-git remote add hf https://huggingface.co/spaces/<YOUR_HF_USERNAME>/krushi-samruddhi-odisha-ai
-git push hf main
+```text
+Browser (Odia / English UI)
+   │
+   ▼ HTTPS (Global CDN + SPA Routing via frontend/vercel.json)
+Vercel Frontend  (Root Directory: frontend)
+   │  VITE_API_BASE_URL = https://<your-render-service>.onrender.com/api
+   ▼ HTTPS REST API (CORS enabled)
+Render Backend   (render.yaml + Dockerfile.render, Port 10000, Lazy ML Loading)
+   │  MONGODB_URI = mongodb+srv://... (TLS via certifi)
+   ▼
+MongoDB Atlas    (Cluster0 · AWS ap-south-1 Mumbai · 49,413 Odisha Villages + 2dsphere GIS)
 ```
-*(When Git prompts for a password, paste your Hugging Face **Write Token**.)*
 
 ---
 
-## Step 5: Verify Your Live 24×7 Website!
+## Step 1: Deploy Backend API on Render (1-Click Blueprint — 3 Minutes)
 
-Wait ~4–6 minutes for Hugging Face to finish building the Docker image (watch the **Logs** tab). Once status turns **Running**, your live public URLs are:
+Your repository includes [`render.yaml`](../render.yaml) and [`Dockerfile.render`](../Dockerfile.render) (backend-only CPU-PyTorch Docker image with lazy ML/DL loading, `LOW_MEMORY_MODE=true`, `gunicorn --workers 1 --threads 4`, and `/api/health` health check).
 
-- **Direct Fullscreen App:** `https://<YOUR_HF_USERNAME>-krushi-samruddhi-odisha-ai.hf.space`
-- **Health Check:** `https://<YOUR_HF_USERNAME>-krushi-samruddhi-odisha-ai.hf.space/api/health`
-- **MongoDB Atlas Check:** `https://<YOUR_HF_USERNAME>-krushi-samruddhi-odisha-ai.hf.space/api/database-test`
+1. Click the **1-Click Render Blueprint Deploy** link (or go to **https://dashboard.render.com** → **New +** → **Blueprint** → connect `prakashjenamathematics-prog/krushi-samruddhi-odisha-ai`):
+   - **Direct Blueprint Link:** https://render.com/deploy?repo=https://github.com/prakashjenamathematics-prog/krushi-samruddhi-odisha-ai
+2. Render automatically reads `render.yaml` (`krushi-samruddhi-odisha-api`, Singapore region, Docker). Enter the prompted secret environment variables:
+   - `MONGODB_URI` — copy from your local `PROJECT/backend/.env`
+   - `GEMINI_API_KEY` — optional Google Gemini API key *(leave blank if running offline-only)*
+   *(Render auto-generates `JWT_SECRET_KEY` and sets `MONGODB_DB_NAME=krushi_samruddhi_odisha`, `SERVE_FRONTEND=false`, `CORS_ORIGINS=*`, and `LOW_MEMORY_MODE=true`.)*
+3. Click **Apply** and wait for the Docker build to finish (~4–6 minutes).
+4. Copy your live Render URL, e.g. `https://krushi-samruddhi-odisha-api.onrender.com`, and verify:
+   - `https://<your-render-service>.onrender.com/api/health`
+   - `https://<your-render-service>.onrender.com/api/database-test`
 
-### Production Connection Pool Monitoring (MongoDB Atlas)
-In MongoDB Atlas → **Metrics**, monitor `Connections` (`connections.current`) and `Opcounters` after deployment. Because `backend/database.py` uses a singleton `MongoClient` with `maxPoolSize=20` per Gunicorn worker (`2 workers × 20 = max 40 connections`), the app stays comfortably below the M0 free-tier 500-connection limit.
+> **Memory Note for Render Free Tier (512 MB RAM):**
+> Lazy ML loading + `LOW_MEMORY_MODE=true` keeps startup memory under ~130 MB so the server boots cleanly, serving GIS maps, 49,413 villages, weather, alerts, auth, and SATHI smoothly. Running heavy PyTorch Dual-CNN + Grad-CAM + XGBoost simultaneously can peak near or above 512 MB; if you see memory restarts during Dual-CNN leaf scans on Render Free, upgrade the Render instance to **Starter (2 GB RAM)** or deploy the backend container on **Hugging Face Spaces (16 GB RAM Free)** using the root [`Dockerfile`](../Dockerfile).
+
+---
+
+## Step 2: Deploy Frontend SPA on Vercel (1 Minute)
+
+Your frontend includes [`frontend/vercel.json`](../frontend/vercel.json) with Vite build settings, React Router SPA rewrites (`/(.*) → /index.html`), and asset caching.
+
+1. Go to **https://vercel.com/new** and import **`prakashjenamathematics-prog/krushi-samruddhi-odisha-ai`**.
+2. Configure Project Settings:
+   - **Framework Preset:** `Vite`
+   - **Root Directory:** `frontend` *(click **Edit** and select `frontend`!)*
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+3. Under **Environment Variables**, add:
+   - **Name:** `VITE_API_BASE_URL`
+   - **Value:** `https://<your-render-service>.onrender.com/api` *(replace with your real Render URL from Step 1, ending with `/api`!)*
+4. Click **Deploy** — Vercel builds and publishes your global HTTPS site in ~30 seconds (e.g., `https://krushi-samruddhi-odisha-ai.vercel.app`).
+
+---
+
+## Step 3: Lock Down CORS (Recommended After Vercel Is Live)
+
+Once Vercel gives you your live domain (e.g., `https://krushi-samruddhi-odisha-ai.vercel.app`), optionally tighten `CORS_ORIGINS` in Render → **Environment** from `*` to:
+```text
+https://krushi-samruddhi-odisha-ai.vercel.app,http://localhost:5173
+```
+
+---
+
+## Alternative All-in-One Free 16 GB RAM Backend/Fullstack Host (Hugging Face Spaces)
+
+If you want **16 GB RAM Free** (zero memory limits for simultaneous PyTorch Dual-CNN + Grad-CAM + XGBoost + DQN RL), you can also deploy the root [`Dockerfile`](../Dockerfile) on **Hugging Face Spaces (Docker SDK, CPU basic · 16 GB RAM · Free, Port `7860`)** with secrets `MONGODB_URI`, `MONGODB_DB_NAME=krushi_samruddhi_odisha`, `JWT_SECRET_KEY`, and optional `GEMINI_API_KEY`.
+
+---
+
+## Production Connection Pool Monitoring (MongoDB Atlas)
+In MongoDB Atlas → **Metrics**, monitor `Connections` (`connections.current`) and `Opcounters`. Because `backend/database.py` uses a singleton `MongoClient` with `maxPoolSize=20` on 1 Gunicorn worker (`<= 20 connections`), the Render backend stays well below the M0 free-tier 500-connection ceiling.

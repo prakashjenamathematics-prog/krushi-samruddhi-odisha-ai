@@ -1,0 +1,68 @@
+# ==============================================================================
+# Krushi Samruddhi Odisha AI — Backend-Only Production Dockerfile for Render
+# Pairs with Vercel Frontend (VITE_API_BASE_URL=https://<service>.onrender.com/api)
+# and MongoDB Atlas (AWS Mumbai ap-south-1)
+# ==============================================================================
+
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PORT=10000 \
+    SERVE_FRONTEND=false \
+    MONGODB_DB_NAME=krushi_samruddhi_odisha \
+    CORS_ORIGINS=* \
+    LOW_MEMORY_MODE=true \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    TORCH_HOME=/tmp/torch_cache \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    XDG_CACHE_HOME=/tmp/xdg_cache
+
+# Native libraries for Shapely, pyproj, Pillow, and TLS certificates
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        libgeos-dev \
+        libproj-dev \
+        proj-data \
+        proj-bin \
+        gcc \
+        g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app/PROJECT
+
+# Install CPU-only PyTorch & TorchVision first (saves ~2.2 GB image bloat vs CUDA)
+RUN pip install --upgrade pip && \
+    pip install --index-url https://download.pytorch.org/whl/cpu \
+        "torch>=2.2.0" "torchvision>=0.17.0"
+
+# Install remaining backend dependencies without replacing CPU PyTorch
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN grep -viE "^(torch|torchvision)" backend/requirements.txt > /tmp/req_nocuda.txt && \
+    pip install -r /tmp/req_nocuda.txt && \
+    rm -f /tmp/req_nocuda.txt
+
+# Copy backend API, compiled GIS cache, and trained ML/RL/DL model artifacts
+COPY backend/ ./backend/
+COPY ml/plant_disease/gradcam_utils.py ./ml/plant_disease/gradcam_utils.py
+COPY ml/plant_disease/artifacts/ ./ml/plant_disease/artifacts/
+COPY ml/recommendation_engine/agro_env.py ./ml/recommendation_engine/agro_env.py
+COPY ml/recommendation_engine/artifacts/ ./ml/recommendation_engine/artifacts/
+COPY ml/yield_prediction/artifacts/ ./ml/yield_prediction/artifacts/
+
+RUN mkdir -p /app/DATASETS/GIS/ODISHA /tmp/torch_cache /tmp/matplotlib /tmp/xdg_cache \
+        /app/PROJECT/backend/uploads
+
+WORKDIR /app/PROJECT/backend
+
+EXPOSE 10000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:${PORT:-10000}/api/health || exit 1
+
+# Single Gunicorn worker with 4 threads keeps RAM lean for Render while handling concurrent requests
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 180 --access-logfile - --error-logfile - app:app"]
