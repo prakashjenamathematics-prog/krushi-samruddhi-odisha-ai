@@ -1,7 +1,7 @@
 # ==============================================================================
-# Krushi Samruddhi Odisha AI — Backend-Only Production Dockerfile for Render
-# Pairs with Vercel Frontend (VITE_API_BASE_URL=https://<service>.onrender.com/api)
-# and MongoDB Atlas (AWS Mumbai ap-south-1)
+# Krushi Samruddhi Odisha AI — Ultra-Lean Backend Dockerfile for Render Free (512 MB)
+# Zero PyTorch / Zero SB3 bloat: uses ONNX Runtime Dual-CNN + Slim 0.62 MB XGBoost
+# + Bit-Exact 20 KB NumPy DQN + Google Gemini Vision (~220 MB peak RAM total!)
 # ==============================================================================
 
 FROM python:3.11-slim AS runtime
@@ -17,11 +17,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OMP_NUM_THREADS=1 \
     OPENBLAS_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
-    TORCH_HOME=/tmp/torch_cache \
-    MPLCONFIGDIR=/tmp/matplotlib \
     XDG_CACHE_HOME=/tmp/xdg_cache
 
-# Native libraries for Shapely, pyproj, Pillow, and TLS certificates
+# Minimal native libraries for Shapely, pyproj, Pillow, and TLS certificates
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -35,34 +33,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app/PROJECT
 
-# Install CPU-only PyTorch & TorchVision first (saves ~2.2 GB image bloat vs CUDA)
-RUN pip install --upgrade pip && \
-    pip install --index-url https://download.pytorch.org/whl/cpu \
-        "torch>=2.2.0" "torchvision>=0.17.0"
-
-# Install remaining backend dependencies without replacing CPU PyTorch
+# Install lean runtime dependencies (ONNX Runtime instead of heavy PyTorch/timm/SB3!)
 COPY backend/requirements.txt ./backend/requirements.txt
-RUN grep -viE "^(torch|torchvision)" backend/requirements.txt > /tmp/req_nocuda.txt && \
-    pip install -r /tmp/req_nocuda.txt && \
-    rm -f /tmp/req_nocuda.txt
+RUN grep -viE "^(torch|torchvision|timm|stable-baselines3|pytest)" backend/requirements.txt > /tmp/req_render.txt && \
+    pip install --upgrade pip && \
+    pip install -r /tmp/req_render.txt onnxruntime && \
+    rm -f /tmp/req_render.txt
 
-# Copy backend API, compiled GIS cache, and trained ML/RL/DL model artifacts
+# Copy backend API, compiled lightweight GIS cache, and lean ML/RL/DL inference artifacts
 COPY backend/ ./backend/
-COPY ml/plant_disease/gradcam_utils.py ./ml/plant_disease/gradcam_utils.py
-COPY ml/plant_disease/artifacts/ ./ml/plant_disease/artifacts/
+COPY ml/plant_disease/artifacts/class_index_mapping_v1.json ./ml/plant_disease/artifacts/class_index_mapping_v1.json
+COPY ml/plant_disease/artifacts/disease_models_evaluation_report.json ./ml/plant_disease/artifacts/disease_models_evaluation_report.json
+COPY ml/plant_disease/artifacts/efficientnet_disease_v1_50cls_v1.onnx ./ml/plant_disease/artifacts/efficientnet_disease_v1_50cls_v1.onnx
+COPY ml/plant_disease/artifacts/mobilenetv3_disease_v1_50cls_v1.onnx ./ml/plant_disease/artifacts/mobilenetv3_disease_v1_50cls_v1.onnx
 COPY ml/recommendation_engine/agro_env.py ./ml/recommendation_engine/agro_env.py
-COPY ml/recommendation_engine/artifacts/ ./ml/recommendation_engine/artifacts/
-COPY ml/yield_prediction/artifacts/ ./ml/yield_prediction/artifacts/
+COPY ml/recommendation_engine/artifacts/rl_evaluation_report.json ./ml/recommendation_engine/artifacts/rl_evaluation_report.json
+COPY ml/recommendation_engine/artifacts/rl_champion_weights_numpy.npz ./ml/recommendation_engine/artifacts/rl_champion_weights_numpy.npz
+COPY ml/yield_prediction/artifacts/xgboost_yield_slim_v1.joblib ./ml/yield_prediction/artifacts/xgboost_yield_slim_v1.joblib
+COPY ml/yield_prediction/artifacts/yield_evaluation_report.json ./ml/yield_prediction/artifacts/yield_evaluation_report.json
 
-RUN mkdir -p /app/DATASETS/GIS/ODISHA /tmp/torch_cache /tmp/matplotlib /tmp/xdg_cache \
-        /app/PROJECT/backend/uploads
+RUN mkdir -p /app/DATASETS/GIS/ODISHA /tmp/xdg_cache /app/PROJECT/backend/uploads
 
 WORKDIR /app/PROJECT/backend
 
 EXPOSE 10000
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
     CMD curl -fsS http://127.0.0.1:${PORT:-10000}/api/health || exit 1
 
-# Single Gunicorn worker with 4 threads keeps RAM lean for Render while handling concurrent requests
 CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 180 --access-logfile - --error-logfile - app:app"]

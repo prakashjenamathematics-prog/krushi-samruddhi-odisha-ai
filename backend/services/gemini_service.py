@@ -17,10 +17,10 @@ _GEMINI_CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_TTL_SECONDS = 1200.0  # 20 minutes to protect free-tier quota & make repeat views instant
 
 CANDIDATE_GEMINI_MODELS = (
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-3-flash-preview",
     "gemini-flash-lite-latest",
-    "gemini-3.8-flash",
 )
 
 
